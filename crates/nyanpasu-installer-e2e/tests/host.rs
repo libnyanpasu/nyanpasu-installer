@@ -197,7 +197,11 @@ fn nsis_update(case: &Fixture, raw: &str, forwarded: &[&str]) {
     wait_until("fake app relaunch record", || log.exists());
     let app: Json = serde_json::from_slice(&fs::read(log).unwrap()).unwrap();
     assert_eq!(app["argv"], serde_json::json!(forwarded));
-    assert_eq!(app["elevated"], false, "application must launch unelevated");
+    // With UAC off (GitHub runners, Windows Sandbox) every process, Explorer
+    // included, holds the full token, so no unelevated token exists to launch with.
+    if uac_enabled() {
+        assert_eq!(app["elevated"], false, "application must launch unelevated");
+    }
     assert_eq!(
         fs::canonicalize(app["cwd"].as_str().unwrap()).unwrap(),
         fs::canonicalize(&case.install).unwrap()
@@ -429,4 +433,15 @@ fn cleanup_on_unwind(stub: &Path, fake: &Path) {
             .status
             .success()
     );
+}
+
+fn uac_enabled() -> bool {
+    let key = WindowsRegistry
+        .read_key(
+            Hive::LocalMachine,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+        )
+        .unwrap()
+        .unwrap_or_default();
+    !matches!(key.get("EnableLUA"), Some(Value::Dword(0)))
 }
