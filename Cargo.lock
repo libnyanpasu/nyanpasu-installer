@@ -2379,7 +2379,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyanpasu-bundler"
+version = "0.1.0"
+
+[[package]]
 name = "nyanpasu-installer"
+version = "0.1.0"
+
+[[package]]
+name = "nyanpasu-installer-core"
+version = "0.1.0"
+
+[[package]]
+name = "nyanpasu-installer-format"
+version = "0.1.0"
+
+[[package]]
+name = "nyanpasu-installer-slint"
 version = "0.1.0"
 dependencies = [
  "i-slint-backend-winit",

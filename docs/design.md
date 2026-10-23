@@ -64,33 +64,39 @@
 
 ### 3.1 包与依赖方向
 
-| 包                          | 拥有                                                                             | 不得依赖                                    |
-| --------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------- |
-| `nyanpasu-installer-format` | 载荷格式、安装清单（manifest）、占位区布局、参数的纯类型；无 IO 副作用之外的逻辑 | Slint、Tauri、core、platform                |
-| `nyanpasu-installer`        | 安装器 stub 二进制：引擎、插件接口、内置插件、Windows 适配器、Slint 界面         | Tauri、`nyanpasu-core`、`nyanpasu-platform` |
-| `nyanpasu-bundler`          | 打包 CLI：读配置、收集文件、压缩、写入 stub、改 PE 资源、调用签名                | Slint、Tauri                                |
+| 包                          | 拥有                                                                                                                         | 不得依赖                   |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `nyanpasu-installer-format` | 载荷与安装清单格式、stub 占位区布局；读写函数与纯类型                                                                        | 任何 GUI、Windows API      |
+| `nyanpasu-installer-core`   | 参数解析、已有安装探测、`InstallerClient` 门面与会话状态机、生命周期引擎与内置插件、port trait 及其 Windows 实现、无界面运行 | 任何 GUI 框架              |
+| `nyanpasu-installer-slint`  | Slint 前端：把会话快照渲染成页面，把用户操作翻译成门面调用；`.slint` 界面、翻译、文件夹选择框                                | 引擎内部模块（只用门面）   |
+| `nyanpasu-installer`        | stub 二进制，组合根：解析参数、读自身载荷、组装适配器、选择前端（Slint / 无界面）、提权重启与卸载自复制                      | —                          |
+| `nyanpasu-bundler`          | 打包 CLI：读配置、收集文件、压缩、写入 stub、改 PE 资源、调用签名                                                            | 任何 GUI、`installer-core` |
 
-- 安装器是在用户机器上第一个运行、且必须独立工作的程序，不复用应用的 actor 体系；它是同步的单次流程，不引入 tokio。
+- 安装器是在用户机器上第一个运行、且必须独立工作的程序，不复用应用的 actor 体系；它不引入 tokio，用线程与通道。
 - `format` 由 stub 与 bundler 共享，是两个真实消费者，不是预先抽象。
-- 三个包位于本仓库 `crates/`，组成一个 workspace；`bench/gui-selection/` 是独立 workspace，不并入。
+- 包位于本仓库 `crates/`，组成一个 workspace；`bench/gui-selection/` 是独立 workspace，不并入。
 - Slint 版本与 clash-nyanpasu 保持一致（当前 `=1.18.1`），直接用 `i-slint-backend-winit` + `renderer-software`，理由同 crash reporter（避开 Slint 选择器引入的 muda）。
-- `bench/gui-selection/crates/installer-core` 中经 benchmark 验证的提权、降权启动、等待进程退出与文件夹选择框代码迁入 `nyanpasu-installer` 的 Windows 适配器；bench 工具本身保持独立。
+- `bench/gui-selection/crates/installer-core` 中经 benchmark 验证的提权、降权启动、等待进程退出与文件夹选择框代码迁入对应的包；bench 工具本身保持独立。
 
-### 3.2 stub 内部分层
+### 3.2 GUI 解耦：`InstallerClient` 门面
+
+目标：换掉 Slint 只需重写 `nyanpasu-installer-slint` 一个包和组合根里的一行选择，不触及引擎。做法参照 clash-nyanpasu 的 `NyanpasuClient`：前端只面对一个提供领域操作的门面，状态由单一所有者串行持有。
 
 ```text
-main ── 解析参数 ── 读自身载荷 ── 选择模式 ──┬── 无界面（/S）：Engine 直接跑
-                                           └── 有界面：Slint 事件循环 + Engine 工作线程
-Engine
-  ├── Plan（纯数据：模式、范围、目录、旗标、已有安装）
-  ├── Lifecycle：按阶段调用 Plugin 链（§4）
-  ├── 内置步骤：文件事务、注册表、快捷方式、WebView2
-  └── Ports：Fs / Registry / Processes / Shell / Elevation / Ui
+前端（Slint / 将来其他）            nyanpasu-installer-core
+  渲染 Snapshot  ◄── Update ──────  Session 线程（唯一的状态所有者）
+  用户操作 ──── InstallerClient ──►   ├── Wizard：当前页面、各页选择、可用操作
+                 （领域方法）          ├── 提问：插件经 Prompter port 发问，等待回答
+                                      └── Engine 工作线程：生命周期、文件事务、插件
 ```
 
-- 界面与引擎之间只通过两个通道交互：引擎 → 界面的 `Event`（阶段、进度、日志行、需要用户回答的问题），界面 → 引擎的回答。Slint 侧用 `upgrade_in_event_loop` 更新（benchmark 已验证 0.3 ms 往返）。
-- `Ui` port 只有“提问并等待回答”与“报告”两类操作；无界面模式下由一个按旗标给出默认答案的实现代替（例如 `/P`、`/S` 下“进程仍在运行，是否结束？”默认结束）。插件因此不区分有无界面。
-- 所有基础设施在 port 之后，引擎和内置插件可以用假实现做单元测试（[testing.md](https://github.com/libnyanpasu/clash-nyanpasu/blob/2d988c696/docs/development/testing.md)）。
+- **会话状态归 core 所有**：当前页面（`Screen`）、各页选择（范围、目录、维护方式、快捷方式、是否删除数据、是否完成后启动）、进度、待回答的提问、结果。页面流转规则（有已有安装才显示维护页、`/P` 直接进入进度、同版本时“卸载”改变主按钮语义、降级受 `allowDowngrades` 约束等）是产品逻辑，放在 core 的 `Wizard` 里，用纯值单元测试；前端不重复这些判断。
+- **门面是领域操作，不是消息总线**：`InstallerClient` 提供 `select_scope`、`set_install_dir`、`choose_maintenance`、`next`、`back`、`start`、`answer`、`set_language`、`finish` 等方法，以及 `subscribe() -> Receiver<Update>` 和 `snapshot()`。不暴露内部通道、引擎或 port。
+- **快照是可直接渲染的视图模型**：每次状态变化发布一个带递增 revision 的完整 `Snapshot`；前端只需“收到就渲染”，可丢弃过期 revision。进度更新按时间合并（不超过约 60 次/秒，与 benchmark 一致）。
+- **文案在前端本地化**：core 只发类型化的值——步骤种类（`StepKind::StopApps` 等）、进度细节（`Detail::Copying { file, index, total }`）、提问种类（`Prompt::ProcessesRunning { names }`）、失败种类加英文技术细节。前端负责翻译，因此 core 不依赖任何 i18n 设施。
+- **无界面不是前端的特例**：`/S` 由组合根直接驱动 `Session` 直到完成；提问的默认答案（`/P`、`/S` 下结束进程等）由 core 的策略给出，前端永远看不到这些提问。
+- **前端专属能力留在前端**：文件夹选择框、窗口、DPI、深色模式、翻译选择属于前端包；core 只接收选择结果（例如 `set_install_dir(path)`）。
+- 引擎内部：`Plan`（纯数据：模式、范围、目录、旗标、已有安装）→ 生命周期按阶段调用插件链（§4）→ 内置步骤（文件事务、注册表、快捷方式、WebView2）→ ports（Fs / Registry / Processes / Shell / Elevation / Prompter）。所有基础设施在 port 之后，引擎和内置插件可以用假实现做单元测试（[testing.md](https://github.com/libnyanpasu/clash-nyanpasu/blob/2d988c696/docs/development/testing.md)）。
 
 ### 3.3 一个 exe 承担安装、更新、卸载
 
@@ -116,7 +122,7 @@ Engine
 
 - 插件按注册顺序串行执行；可中止阶段中第一个返回错误的插件终止流程，已执行的文件事务按 §5.2 回滚。
 - `AfterInstall` 之后不再中止：此时新版已提交，失败只写日志并在完成页提示（与 Velopack `install` hook 失败只告警一致）。
-- 插件拿到只读的 `&Plan` 与 `&mut Context`（ports、日志、进度、`Ui`）；不能修改 `Plan`，避免插件之间通过隐藏状态耦合。
+- 插件拿到只读的 `&Plan` 与 `&mut Context`（ports、日志、进度、`Prompter`）；不能修改 `Plan`，避免插件之间通过隐藏状态耦合。
 
 ### 4.2 接口
 
@@ -182,18 +188,18 @@ pub trait Plugin {
 
 ### 6.1 安装界面与流程
 
-| NSIS 功能                                                                                   | 新安装器                                 | 说明                                                                                                   |
-| ------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| 语言选择器（en / ja / ko / ru / zh-Hans / zh-Hant），选择记在 `HKCU\...\Installer Language` | 保留                                     | Slint `@tr()` + `slint-build` 打包翻译；默认按系统 UI 语言，欢迎页可切换；仍写同一注册表值，卸载器沿用 |
-| 欢迎页 + 侧栏图                                                                             | 保留，重新设计                           | 不再使用 BMP；`/P` 跳过                                                                                |
-| 许可证页（GPL-3.0）                                                                         | 保留                                     | 内容由 bundler 从 `licenseFile` 读入载荷                                                               |
-| 安装范围页（installMode `both`）                                                            | 保留                                     | 选 per-machine 时在进入安装前提权（§8.2）                                                              |
-| 已安装 / 维护页（同版本：重装或卸载；升级：默认原地更新；降级）                             | 保留，含 Nyanpasu 的“升级默认不卸载”定制 | `/UPDATE` 与 `/P` 不显示；降级遵循 `allowDowngrades`（当前默认 false），静默降级中止并在控制台输出     |
-| 目录页                                                                                      | 保留                                     | 系统文件夹选择框；校验目录可写，不可写时提示切换到 per-machine                                         |
-| 开始菜单文件夹页                                                                            | 删除                                     | 当前 `startMenuFolder` 未配置，NSIS 里本来就跳过；快捷方式直接放 `$SMPROGRAMS`                         |
-| 安装进度页、完成后不自动关闭以便查看日志                                                    | 保留                                     | 日志区可展开、可复制；同时写 `%TEMP%\clash-nyanpasu-installer.log`                                     |
-| 完成页：创建桌面快捷方式、运行应用                                                          | 保留                                     | 运行时以未提权身份启动                                                                                 |
-| WiX/MSI 旧安装检测并先卸载                                                                  | 删除                                     | Windows 早已只发 NSIS，不考虑 MSI 安装                                                                 |
+| NSIS 功能                                                                                   | 新安装器                                 | 说明                                                                                                              |
+| ------------------------------------------------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 语言选择器（en / ja / ko / ru / zh-Hans / zh-Hant），选择记在 `HKCU\...\Installer Language` | 保留                                     | Slint `@tr()` + `slint-build` 打包翻译；默认按系统 UI 语言，欢迎页可切换；仍写同一注册表值，卸载器沿用            |
+| 欢迎页 + 侧栏图                                                                             | 保留，重新设计                           | 不再使用 BMP；`/P` 跳过                                                                                           |
+| 许可证页（GPL-3.0）                                                                         | 保留                                     | 内容由 bundler 从 `licenseFile` 读入载荷                                                                          |
+| 安装范围页（installMode `both`）                                                            | 保留                                     | 选 per-machine 时在进入安装前提权（§8.2）                                                                         |
+| 已安装 / 维护页（同版本：重装或卸载；升级：默认原地更新；降级）                             | 保留，含 Nyanpasu 的“升级默认不卸载”定制 | `/UPDATE` 与 `/P` 不显示；降级遵循 `allowDowngrades`（当前未配置，Tauri 默认为 true），静默降级中止并在控制台输出 |
+| 目录页                                                                                      | 保留                                     | 系统文件夹选择框；校验目录可写，不可写时提示切换到 per-machine                                                    |
+| 开始菜单文件夹页                                                                            | 删除                                     | 当前 `startMenuFolder` 未配置，NSIS 里本来就跳过；快捷方式直接放 `$SMPROGRAMS`                                    |
+| 安装进度页、完成后不自动关闭以便查看日志                                                    | 保留                                     | 日志区可展开、可复制；同时写 `%TEMP%\clash-nyanpasu-installer.log`                                                |
+| 完成页：创建桌面快捷方式、运行应用                                                          | 保留                                     | 运行时以未提权身份启动                                                                                            |
+| WiX/MSI 旧安装检测并先卸载                                                                  | 删除                                     | Windows 早已只发 NSIS，不考虑 MSI 安装                                                                            |
 
 ### 6.2 系统集成
 
@@ -268,9 +274,21 @@ names = [
   'meow.exe',
   'meow-alpha.exe'
 ]
+
+[service]  # StopCoreViaService / RemoveService；整节缺省则两个插件不执行
+path = '{ProgramData}/nyanpasu-service/data/nyanpasu-service.exe'
+data-dir = '{ProgramData}/nyanpasu-service'
+
+[app-data]  # RemoveAppData：用户勾选删除数据时移除的目录
+dirs = [
+  '{AppData}/moe.elaina.clash.nyanpasu',
+  '{LocalAppData}/moe.elaina.clash.nyanpasu',
+  '{AppData}/Clash Nyanpasu',
+  '{LocalAppData}/Clash Nyanpasu'
+]
 ```
 
-插件本身编译在 stub 里；配置只决定开关与参数，写进 manifest 供运行时读取。
+插件本身编译在 stub 里；配置只决定开关与参数，写进 manifest 供运行时读取。`{ProgramData}` 等占位符在运行时按 Known Folder 解析。产品专有的路径与进程名全部来自配置，因此 E2E 可以用不同身份的测试产品在开发机上运行，而不会触及真实安装、服务或进程。
 
 ### 7.3 速度
 

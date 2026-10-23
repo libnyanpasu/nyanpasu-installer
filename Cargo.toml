@@ -1,6 +1,6 @@
 [workspace]
 resolver = '3'
-members = ['crates/nyanpasu-installer']
+members = ['crates/*']
 # The GUI benchmark is a standalone workspace with its own lockfile.
 exclude = ['bench']
 
