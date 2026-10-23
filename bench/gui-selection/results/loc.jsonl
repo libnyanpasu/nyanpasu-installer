@@ -1,0 +1,5 @@
+{"tag": "loc", "crate": "poc-win32", "files": 1, "code_lines": 727}
+{"tag": "loc", "crate": "poc-slint", "files": 1, "code_lines": 278}
+{"tag": "loc", "crate": "poc-iced", "files": 1, "code_lines": 238}
+{"tag": "loc", "crate": "poc-reactor", "files": 1, "code_lines": 265}
+{"tag": "loc", "crate": "installer-core", "files": 8, "code_lines": 954}

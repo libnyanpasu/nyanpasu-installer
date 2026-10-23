@@ -1,0 +1,16 @@
+[package]
+name = 'poc-reactor'
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+installer-core.workspace = true
+windows-reactor.workspace = true
+
+[build-dependencies]
+windows-reactor-setup.workspace = true
+
+[features]
+# Framework-dependent build: requires an installed Microsoft.WindowsAppRuntime.2 package.
+framework-dependent = []

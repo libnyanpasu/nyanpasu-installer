@@ -1,0 +1,354 @@
+# Slint 安装器：替换 Tauri NSIS 安装器
+
+**日期：** 2026-10-23
+
+**状态：** 已定稿，未实施。§11 的决定已于 2026-10-23 裁定；下一步是界面视觉稿。
+
+**基线：** clash-nyanpasu `main@2d988c696`；tauri-plugin-updater 2.14.0（`backend/Cargo.lock`）；tauri CLI 2.12.4；Slint `=1.18.1`（与 `nyanpasu-widget`、`nyanpasu-crash-reporter` 相同）。
+
+**依据：** [GUI 选型 benchmark 报告](benchmark/gui-report.md)；当前 NSIS 模板 [`installer.nsi`](https://github.com/libnyanpasu/clash-nyanpasu/blob/2d988c696/backend/tauri/templates/installer.nsi)；Velopack `59d55caa` 与 Tauri `c464ef92` / `1.x@0a9a39b6` / plugins-workspace `c75459d8` 的源码（链接见 §12）。
+
+**权威顺序：** clash-nyanpasu 的 [AGENTS.md](https://github.com/libnyanpasu/clash-nyanpasu/blob/2d988c696/AGENTS.md) 与 [development guides](https://github.com/libnyanpasu/clash-nyanpasu/blob/2d988c696/docs/development/README.md) 中适用于本仓库的部分（Rust 风格、snafu 错误、测试、提交规范）> 本文 > 后续实施计划。
+
+**路径约定：** §2 等处未加链接的 `backend/`、`scripts/`、`.github/` 路径都相对 clash-nyanpasu 仓库。
+
+## 1. 决策与范围
+
+1. **GUI 框架选 Slint（软渲染）。** 依据 benchmark：单文件 8.6 MB（xz 3.7 MB），热启动首帧 162 ms，工作集 27 MiB，干净系统 / 提权 / 无 GPU / GPU-PV 下都能显示，跟随深色模式，UIA 可发现。WinUI（windows-reactor）需要随附约 60 MB 运行时或先装运行时、不能单文件、构建期联网，且只能在 Windows 11 加载，实施代价不成比例。仓库已有两个 Slint 进程（widget、crash reporter），沿用同一套依赖 pin 与软渲染后端。
+2. **生命周期插件参考 Velopack 的 hooks。** 在固定的生命周期位置调用插件；Clash Nyanpasu 的定制逻辑（停核心、杀进程、卸服务、清注册表）全部改写为内置插件，引擎本身不含产品特有逻辑。
+3. **功能对齐当前 NSIS 安装器**（§6 逐项列出保留 / 改变 / 删除）。
+4. **打包用独立 CLI（`nyanpasu-bundler`），不在 `build.rs` 里打包。** 安装器 stub 每个架构只编译一次；打包是“预编译 stub + 追加载荷 + 回填偏移”，与应用编译解耦，秒级完成。
+5. **安装器独立成仓库** `libnyanpasu/nyanpasu-installer`：安装器、打包 CLI、benchmark 工具都在本仓库；clash-nyanpasu 只保留产品配置与 CI 调用（§9）。
+6. **兼容当前 Tauri 升级机制**：已发布的应用（Tauri 2 插件，以及更早的 Tauri 1 内置 updater）调用新安装器时传 NSIS 风格参数；updater 产物同时支持 `v1Compatible`（`.nsis.zip`）与将来的 v2（裸 `-setup.exe`），清单 JSON 与平台键不变。
+
+包含：安装器 stub（安装 / 更新 / 卸载 / 维护）、插件接口与内置插件、打包 CLI、CI 接入、从现有 NSIS 安装原地接管。
+
+不包含：macOS / Linux 打包（继续用 `tauri bundle`）、便携 zip（`scripts/src/release/portable.ts` 不变）、增量（delta）更新、应用内 updater 的下载逻辑（[app-updater-download spec](https://github.com/libnyanpasu/clash-nyanpasu/blob/2d988c696/docs/spec/2026-10-06-app-updater-download/design.md) 另行推进）、MSI 以及从 WiX/MSI 旧安装迁移。
+
+## 2. 现状事实
+
+### 2.1 构建与发布
+
+| 事实                                                                                                                                                                           | 证据                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| Windows 只打 NSIS，目标 x86_64 / aarch64，无 i686                                                                                                                              | `tauri.windows.conf.json`；`deps-build-windows-nsis.yaml:33-40`                                 |
+| 先 `tauri build --no-bundle` 编译一次，再 `tauri bundle --bundles nsis` 打包并用 `TAURI_SIGNING_PRIVATE_KEY` 签 updater 产物                                                   | `deps-build-windows-nsis.yaml:171-210`                                                          |
+| fixed-WebView2 变体：解出 FixedVersionRuntime 到 `backend/tauri/WebView2`，用 `overrides/fixed-webview2.conf.json` 再打一次，再改文件名                                        | 同文件 `:266-324`                                                                               |
+| `createUpdaterArtifacts: "v1Compatible"`：除 `-setup.exe(.sig)` 外，另用 `downloadBootstrapper` 模式重打一份到 `nsis-updater/`，压成 `.nsis.zip` 并签名                        | `tauri.conf.json`；tauri-bundler `nsis/mod.rs#L590-L596`、`updater_bundle.rs#L121-L196`         |
+| 上传时 `nsis-updater/*-setup.exe` 改名为 `*-updater.exe`                                                                                                                       | `deps-upload-release-assets.yaml:34-39`；`scripts/src/artifacts/central-publication.ts:104-107` |
+| 清单只收录 `*.nsis.zip`，平台键 `windows-x86_64` / `windows-aarch64` / `*-fixed-webview`（另有 `win64`），无 `-nsis` 键；生成器要求 `.sig` 可信注释中的 `version:` 与 tag 一致 | `scripts/src/updater/updater-platforms.ts:4-75`                                                 |
+| nightly 用 `tauri signer sign --app-version` 重签 `.nsis.zip`                                                                                                                  | `scripts/src/release/sign-nightly-updater.ts:10-25`                                             |
+
+### 2.2 应用侧更新
+
+| 事实                                                                                                                                                                                 | 证据                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| 应用用插件自带的 `Update::download` / `Update::install`；`on_before_exit` 先走 `shutdown_before_exit_blocking`                                                                       | `client/app_update/adapters.rs:35-186`；`utils/exit.rs:219-226`                                       |
+| 未配置 `installMode` / `installerArgs`，即 Passive                                                                                                                                   | `tauri.conf.json`；plugin `config.rs:14-23`                                                           |
+| 插件：zip 载荷解压后运行第一个 `.exe`/`.msi`，否则把 PE 写成临时 `<app>-<ver>-installer.exe`；`ShellExecuteW("open")`（不是 `runas`），然后 `exit(0)`                                | plugin `updater.rs#L1009-L1201`                                                                       |
+| Tauri 2 插件参数：`/P /UPDATE /R /ARGS <argv[1..]，含空格、制表符或 / 的加引号> <installerArgs>`                                                                                     | plugin `updater.rs#L1053-L1083`、`#L2047`                                                             |
+| Tauri 1 参数：`/P /R /NS /UPDATE /ARGS <argv[1..] 不转义> <installerArgs>`                                                                                                           | tauri `1.x` `updater/core.rs#L907-L1096`；`tauri-utils/config.rs#L2761-L2767`                         |
+| 平台键查找：先 `{os}-{arch}-{installer}`（installer 来自 exe 内被 bundler 回填的 `__TAURI_BUNDLE_TYPE_VAR_NSS` 标记），再 `{os}-{arch}`；fixed 构建用自定义 target `*-fixed-webview` | plugin `updater.rs#L743-L773`；tauri-bundler `bundle.rs#L40-L98`；`backend/tauri/src/bundle.rs:60-77` |
+| 便携模式禁用 updater                                                                                                                                                                 | `client/mod.rs:536-539`                                                                               |
+
+### 2.3 安装态
+
+| 事实                                                                                                                                                                  | 证据                                                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| 应用从 `current_exe()` 的父目录推导安装目录，**不读 NSIS 注册表**；便携看 `.config/PORTABLE`，fixed 看 `WebView2/`                                                    | `host_paths.rs:14-24`；`bundle.rs:27-45,80-82`             |
+| nyanpasu-service 由应用安装（`runas`），运行于 `%ProgramData%\nyanpasu-service\data\`；安装器只负责停核心与卸载时移除                                                 | `core/service/control.rs:129-270`；`installer.nsi:578-635` |
+| 开机自启由应用经 `auto_launch` 写 `HKCU\...\Run\Clash Nyanpasu`；`clash`/`clash-nyanpasu` 协议由应用运行时注册到 HKCU                                                 | `client/system_proxy/adapters.rs:66-133`；`lib.rs:387-388` |
+| NSIS 写 `SHCTX\Software\<manufacturer>\Clash Nyanpasu`（默认值 = 安装目录）与 `SHCTX\...\Uninstall\Clash Nyanpasu`（含 `MultiUser.InstallMode`、`MainBinaryName` 等） | `installer.nsi:83-85,859-895`                              |
+
+## 3. 架构
+
+### 3.1 包与依赖方向
+
+| 包                          | 拥有                                                                             | 不得依赖                                    |
+| --------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------- |
+| `nyanpasu-installer-format` | 载荷格式、安装清单（manifest）、占位区布局、参数的纯类型；无 IO 副作用之外的逻辑 | Slint、Tauri、core、platform                |
+| `nyanpasu-installer`        | 安装器 stub 二进制：引擎、插件接口、内置插件、Windows 适配器、Slint 界面         | Tauri、`nyanpasu-core`、`nyanpasu-platform` |
+| `nyanpasu-bundler`          | 打包 CLI：读配置、收集文件、压缩、写入 stub、改 PE 资源、调用签名                | Slint、Tauri                                |
+
+- 安装器是在用户机器上第一个运行、且必须独立工作的程序，不复用应用的 actor 体系；它是同步的单次流程，不引入 tokio。
+- `format` 由 stub 与 bundler 共享，是两个真实消费者，不是预先抽象。
+- 三个包位于本仓库 `crates/`，组成一个 workspace；`bench/gui-selection/` 是独立 workspace，不并入。
+- Slint 版本与 clash-nyanpasu 保持一致（当前 `=1.18.1`），直接用 `i-slint-backend-winit` + `renderer-software`，理由同 crash reporter（避开 Slint 选择器引入的 muda）。
+- `bench/gui-selection/crates/installer-core` 中经 benchmark 验证的提权、降权启动、等待进程退出与文件夹选择框代码迁入 `nyanpasu-installer` 的 Windows 适配器；bench 工具本身保持独立。
+
+### 3.2 stub 内部分层
+
+```text
+main ── 解析参数 ── 读自身载荷 ── 选择模式 ──┬── 无界面（/S）：Engine 直接跑
+                                           └── 有界面：Slint 事件循环 + Engine 工作线程
+Engine
+  ├── Plan（纯数据：模式、范围、目录、旗标、已有安装）
+  ├── Lifecycle：按阶段调用 Plugin 链（§4）
+  ├── 内置步骤：文件事务、注册表、快捷方式、WebView2
+  └── Ports：Fs / Registry / Processes / Shell / Elevation / Ui
+```
+
+- 界面与引擎之间只通过两个通道交互：引擎 → 界面的 `Event`（阶段、进度、日志行、需要用户回答的问题），界面 → 引擎的回答。Slint 侧用 `upgrade_in_event_loop` 更新（benchmark 已验证 0.3 ms 往返）。
+- `Ui` port 只有“提问并等待回答”与“报告”两类操作；无界面模式下由一个按旗标给出默认答案的实现代替（例如 `/P`、`/S` 下“进程仍在运行，是否结束？”默认结束）。插件因此不区分有无界面。
+- 所有基础设施在 port 之后，引擎和内置插件可以用假实现做单元测试（[testing.md](https://github.com/libnyanpasu/clash-nyanpasu/blob/2d988c696/docs/development/testing.md)）。
+
+### 3.3 一个 exe 承担安装、更新、卸载
+
+- 载荷存在时为 setup；安装时把**不带载荷的已签名 stub** 作为普通文件 `uninstall.exe` 写入安装目录（打包时由 bundler 放进载荷，见 §5.3），因此卸载器与安装器是同一份代码、同一签名。
+- `uninstall.exe` 运行时先把自己复制到 `%TEMP%` 并以原参数重新启动，再由临时副本删除安装目录（替代 NSIS 的 `_?=` 机制）；临时副本退出前用 `MoveFileEx(..., MOVEFILE_DELAY_UNTIL_REBOOT)` 或自删批处理清理自身（实施时二选一并测试）。
+
+## 4. 生命周期与插件
+
+### 4.1 阶段
+
+| 阶段              | 时机                                     | 对应的 NSIS / Velopack 位置                                           | 可中止           |
+| ----------------- | ---------------------------------------- | --------------------------------------------------------------------- | ---------------- |
+| `Init`            | 参数解析、已有安装探测完成后，显示首页前 | `.onInit`                                                             | 是               |
+| `BeforeInstall`   | 用户确认后、触碰任何文件前（安装与更新） | `NSIS_HOOK_PREINSTALL`；Velopack `obsolete`（对旧版）                 | 是               |
+| `StopApp`         | 文件替换前                               | `StopCoreByService` + `CheckAllNyanpasuProcesses`                     | 是               |
+| `AfterFiles`      | 文件事务提交后、注册表与快捷方式写入前   | —                                                                     | 是（触发回滚）   |
+| `AfterInstall`    | 注册表、快捷方式写入后                   | `NSIS_HOOK_POSTINSTALL`；Velopack `install` / `updated`               | 否（失败只记录） |
+| `BeforeUninstall` | 卸载确认后、删文件前                     | `NSIS_HOOK_PREUNINSTALL`；Velopack `uninstall`                        | 是               |
+| `AfterUninstall`  | 删文件与注册表之后                       | `NSIS_HOOK_POSTUNINSTALL`                                             | 否               |
+| `Launch`          | 完成后启动应用前（`/R` 或完成页勾选）    | `.onInstSuccess` / `RunMainBinary`；Velopack `firstrun` / `restarted` | 否               |
+
+规则：
+
+- 插件按注册顺序串行执行；可中止阶段中第一个返回错误的插件终止流程，已执行的文件事务按 §5.2 回滚。
+- `AfterInstall` 之后不再中止：此时新版已提交，失败只写日志并在完成页提示（与 Velopack `install` hook 失败只告警一致）。
+- 插件拿到只读的 `&Plan` 与 `&mut Context`（ports、日志、进度、`Ui`）；不能修改 `Plan`，避免插件之间通过隐藏状态耦合。
+
+### 4.2 接口
+
+```rust
+pub trait Plugin {
+    fn name(&self) -> &'static str;
+    fn on(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError>;
+}
+```
+
+- `Phase` 是 `#[repr(u8)]` 枚举，`on` 内部 `match` 自己关心的阶段，其余返回 `Ok(())`。不用每阶段一个默认方法，避免新增阶段时静默无人处理；需要列举阶段时用 strum 派生。
+- `PluginError` 每个插件用自己的 snafu 错误类型，按失败步骤命名变体，统一实现 `std::error::Error` 后装箱给引擎。
+- 插件在编译期注册（stub 的组合根 `main.rs` 里一个 `Vec<Box<dyn Plugin>>`）。不做动态库加载：安装器单文件且需签名，运行时加载外部 DLL 既增加攻击面也破坏单文件。
+
+### 4.3 应用进程 hook（Velopack 式，仅协议）
+
+第一版不实现，只在此固定协议，等应用侧有具体需求再同时实现应用入口与 `AppHook` 插件。为了让应用自己在安装 / 更新 / 卸载时执行逻辑而不必重编安装器，提供内置插件 `AppHook`，与 Velopack 的约定同形：
+
+```text
+"<安装目录>\Clash Nyanpasu.exe" --nyanpasu-installer-hook <after-install|before-update|after-update|before-uninstall> <版本>
+```
+
+- 是否启用、在哪些阶段启用由打包配置声明（届时在 §7.2 的配置中增加 `[hooks]`），默认关闭。超时：`after-install` 30 s、更新两者 15 s、`before-uninstall` 30 s；超时结束进程，非零退出只记录。工作目录为安装目录，以未提权身份运行（提权安装时经降权启动）。
+- 应用需要在 `main` 最早处识别该参数并在完成后退出，**不得**进入单实例、窗口或核心启动。启用前应用侧必须先实现这一入口；本 spec 只定义协议。
+
+### 4.4 内置插件（替代 NSIS 定制）
+
+| 插件                 | 阶段                               | 行为                                                                                                                                                                                                                                     | 来源                                               |
+| -------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `StopCoreViaService` | `StopApp`                          | 若 `%ProgramData%\nyanpasu-service\data\nyanpasu-service.exe` 存在，运行 `rpc stop-core`，失败只记录                                                                                                                                     | `installer.nsi:578-600`                            |
+| `StopProcesses`      | `StopApp`、`BeforeUninstall`       | 先用 Restart Manager 关闭锁住安装目录文件的进程（Tauri 上游做法），再按名单查找并结束剩余进程；名单补齐当前缺漏的 `clash-rs-alpha.exe`、`meow.exe`、`meow-alpha.exe`；per-user 安装只处理当前用户会话；有界面时询问，`/P`、`/S` 直接结束 | `installer.nsi:526-575`；Tauri `utils.nsh#L24-L64` |
+| `RemoveService`      | `AfterUninstall`，非更新           | `nyanpasu-service.exe uninstall`（0/100/102 视为成功），失败不中止，再删除 `%ProgramData%\nyanpasu-service`                                                                                                                              | `installer.nsi:603-635`                            |
+| `RemoveIntegrations` | `AfterUninstall`，非更新           | 删除 HKCU / HKLM(WOW6432Node) `Run\Clash Nyanpasu`、HKCU 与 HKCR 下 `clash`、`clash-nyanpasu`                                                                                                                                            | `installer.nsi:638-647`                            |
+| `RemoveAppData`      | `AfterUninstall`，非更新且用户勾选 | 删除 `%APPDATA%` / `%LOCALAPPDATA%` 下 `moe.elaina.clash.nyanpasu` 与 `Clash Nyanpasu`，以及安装器写入的 `Software\<manufacturer>\Clash Nyanpasu`                                                                                        | `installer.nsi:1060-1076`                          |
+| `WebView2`           | `BeforeInstall`，非更新            | §6.3                                                                                                                                                                                                                                     | `installer.nsi:720-810`                            |
+
+`RemoveService` 需要管理员权限；per-user 卸载遇到已安装的服务时，按需单独提权运行该命令，而不是让整个卸载器提权。
+
+## 5. 载荷、文件事务与卸载清单
+
+### 5.1 stub 布局（Velopack `SetupBundle` 同形）
+
+- stub 内有一段固定的 48 字节占位区：8 字节魔数 + 8 字节载荷偏移 + 8 字节长度 + 24 字节保留（版本号与标志）。占位区通过 `#[used] #[link_section]` 的静态数组保证存在，bundler 按魔数找到它并回填。
+- 载荷追加在 stub 之后，**先追加并回填、后做 Authenticode 签名**。签名把证书表追加到文件末尾，不影响已回填的偏移；运行时按偏移读载荷，不依赖“文件尾部就是载荷”。
+- 运行时内存映射自身读取载荷，不先解压到临时目录。
+
+### 5.2 载荷与文件事务
+
+- 载荷 = zstd 压缩的单一流：头部为 `InstallManifest`（postcard 编码，含产品元数据、文件列表、每个文件的长度与 SHA-256），其后为文件内容。zstd 选用高等级加长窗口；与当前 NSIS solid LZMA 的体积差在实施第一步实测，若差距超过 10% 再评估 xz。
+- 安装 / 更新采用逐文件事务：
+  1. 解压并校验每个文件到安装目录内的 `.nyanpasu-staging\`（与目标同卷，保证 rename 原子）；
+  2. 把将被覆盖或删除的旧文件移入 `.nyanpasu-backup\`；
+  3. 把 staging 中的文件 rename 到位；
+  4. 写新的卸载清单后删除 backup。
+     任一步失败按 backup 恢复并清理 staging，安装目录回到原状。比 NSIS 的就地覆盖多出“失败可回滚”，且不像 Velopack 那样要求 `current\` 子目录布局（应用依赖 `current_exe()` 的父目录，布局不能变）。
+- 卸载清单 `install-manifest.json` 写在安装目录，记录本次安装的文件相对路径。更新时删除“旧清单有、新清单无”的文件；卸载只删清单内的文件与空目录，不 `RMDir /r` 安装目录，避免误删用户放进去的文件。从 NSIS 接管时没有旧清单，用当前 `externalBin` + `resources` + 主程序名构造一份“已知 NSIS 文件集”作为旧清单。
+
+### 5.3 载荷内容
+
+与当前 NSIS 相同：主程序、`externalBin` 全部 sidecar、`resources/` 目录、fixed 变体的 `WebView2/`；另加签名过的 `uninstall.exe`。文件集由 bundler 从 `tauri.conf.json` 读取（§7.1），不在第二处维护列表。
+
+## 6. NSIS 功能对齐
+
+### 6.1 安装界面与流程
+
+| NSIS 功能                                                                                   | 新安装器                                 | 说明                                                                                                   |
+| ------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| 语言选择器（en / ja / ko / ru / zh-Hans / zh-Hant），选择记在 `HKCU\...\Installer Language` | 保留                                     | Slint `@tr()` + `slint-build` 打包翻译；默认按系统 UI 语言，欢迎页可切换；仍写同一注册表值，卸载器沿用 |
+| 欢迎页 + 侧栏图                                                                             | 保留，重新设计                           | 不再使用 BMP；`/P` 跳过                                                                                |
+| 许可证页（GPL-3.0）                                                                         | 保留                                     | 内容由 bundler 从 `licenseFile` 读入载荷                                                               |
+| 安装范围页（installMode `both`）                                                            | 保留                                     | 选 per-machine 时在进入安装前提权（§8.2）                                                              |
+| 已安装 / 维护页（同版本：重装或卸载；升级：默认原地更新；降级）                             | 保留，含 Nyanpasu 的“升级默认不卸载”定制 | `/UPDATE` 与 `/P` 不显示；降级遵循 `allowDowngrades`（当前默认 false），静默降级中止并在控制台输出     |
+| 目录页                                                                                      | 保留                                     | 系统文件夹选择框；校验目录可写，不可写时提示切换到 per-machine                                         |
+| 开始菜单文件夹页                                                                            | 删除                                     | 当前 `startMenuFolder` 未配置，NSIS 里本来就跳过；快捷方式直接放 `$SMPROGRAMS`                         |
+| 安装进度页、完成后不自动关闭以便查看日志                                                    | 保留                                     | 日志区可展开、可复制；同时写 `%TEMP%\clash-nyanpasu-installer.log`                                     |
+| 完成页：创建桌面快捷方式、运行应用                                                          | 保留                                     | 运行时以未提权身份启动                                                                                 |
+| WiX/MSI 旧安装检测并先卸载                                                                  | 删除                                     | Windows 早已只发 NSIS，不考虑 MSI 安装                                                                 |
+
+### 6.2 系统集成
+
+| NSIS 行为                                                                                                                                                                                                                                                      | 新安装器                                                          |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `SHCTX\Software\<manufacturer>\Clash Nyanpasu` 默认值 = 安装目录                                                                                                                                                                                               | 原样写入并读取，用于恢复上次目录                                  |
+| Uninstall 键名 `Clash Nyanpasu`（产品名，非 identifier），`DisplayName/Icon/Version`、`Publisher`、`InstallLocation`、`UninstallString`、`NoModify/NoRepair`、`EstimatedSize`、`MultiUser.InstallMode`（`CurrentUser`/`AllUsers` 值名，per-machine 时写 HKLM） | 原样写入；另加 `QuietUninstallString`（`"...\uninstall.exe" /S`） |
+| `MainBinaryName` 及旧主程序名迁移、快捷方式重定向                                                                                                                                                                                                              | 保留                                                              |
+| 开始菜单 / 桌面快捷方式，设置 AUMID 为 identifier；卸载时校验目标后取消固定并删除                                                                                                                                                                              | 保留（`IShellLinkW` + `IPropertyStore`）                          |
+| `/UPDATE` 不新建快捷方式、不卸载旧版、卸载时保留服务 / 自启 / 协议 / 数据                                                                                                                                                                                      | 保留                                                              |
+| `/NS` 不建快捷方式                                                                                                                                                                                                                                             | 保留                                                              |
+| 文件关联、安装期深链注册                                                                                                                                                                                                                                       | 不实现：当前配置为空，`clash` 协议由应用运行时注册                |
+
+### 6.3 WebView2
+
+- 检测 `EdgeUpdate\Clients\{F3017226-...}\pv`（HKLM WOW6432Node、HKLM、HKCU），存在则跳过；`/UPDATE` 不安装。
+- 三种来源由打包参数决定：`embed`（载荷带 bootstrapper，完整安装器默认）、`download`（运行时下载 bootstrapper，updater 产物用，与 Tauri `v1Compatible` 重打 `nsis-updater/` 的做法一致）、`fixed`（载荷带 `WebView2/`，不检测）。
+- `minimumWebview2Version` 当前未配置，不实现。
+
+### 6.4 命令行
+
+| 参数                        | 语义                                                                     | 来源           |
+| --------------------------- | ------------------------------------------------------------------------ | -------------- |
+| `/S`                        | 静默，无窗口                                                             | NSIS           |
+| `/P`                        | 被动：显示进度窗口但跳过所有页面，完成后自动关闭，非更新时建桌面快捷方式 | Tauri NSIS     |
+| `/UPDATE`                   | 更新模式（§6.2）                                                         | Tauri NSIS     |
+| `/R`                        | `/P` 或 `/S` 下完成后启动应用                                            | Tauri NSIS     |
+| `/ARGS <...>`               | 启动应用时传递的参数                                                     | Tauri NSIS     |
+| `/NS`                       | 不建快捷方式                                                             | Tauri NSIS     |
+| `/D=<dir>`                  | 安装目录，必须是最后一个参数、不加引号                                   | NSIS           |
+| `/CurrentUser`、`/AllUsers` | 范围                                                                     | NSIS MultiUser |
+
+- 解析器按 NSIS `GetOptions` 的规则实现：大小写不敏感，选项值延伸到下一个“空格 + `/`”为止（引号内除外）。`/ARGS` 因此只截到下一个选项；Tauri 2 已对含 `/` 的参数加引号，Tauri 1 不转义，二者都要有用例覆盖，用例表从 `FileFunc.nsh` 的 `GetOptions` 行为推导并逐条对照。
+- 未知参数忽略并记录（`installerArgs` 可能带任意内容）。
+
+## 7. 打包 CLI
+
+### 7.1 命令
+
+```text
+nyanpasu-bundler pack
+  --tauri-config backend/tauri/tauri.conf.json [-c <override.json>]...
+  --installer-config backend/tauri/installer.toml
+  --target x86_64-pc-windows-msvc
+  --app-dir backend/target/x86_64-pc-windows-msvc/release
+  --stub <nyanpasu-installer.exe>
+  --webview2 embed|download|fixed[=<dir>]
+  --out <dir>
+  [--sign-command "<template with {file}>"]
+  [--updater-zip]
+```
+
+- 读取 `productName`、`version`、`identifier`、`mainBinaryName`、`publisher`/manufacturer、`externalBin`（按 target triple 加后缀，与 tauri-bundler 规则相同）、`resources`、`licenseFile`、图标、`allowDowngrades`、`installMode`，覆盖文件按 JSON merge patch 合并（与 `tauri -c` 相同语义），因此 nightly / fixed-webview2 的覆盖文件继续可用。
+- 步骤：校验输入 → 回填主程序中的 `__TAURI_BUNDLE_TYPE_VAR_*` 标记为 `NSS`（保持插件按 `windows-*-nsis` 查键的能力，与 tauri-bundler 一致；回填到复制出的文件，不改 `target/` 原件）→ 对 sidecar 与主程序执行签名命令（如配置）→ 生成签名过的裸 stub 作为 `uninstall.exe` → 压缩载荷 → 复制 stub、改写 PE 资源（图标、`VERSIONINFO` 的产品名与版本）→ 追加载荷并回填占位区 → 签名 setup.exe → 可选生成 `.nsis.zip`。
+- PE 资源改写用纯 Rust crate（候选 `editpe`，实施时先验证其能否在已有资源段上替换图标组与版本信息；不行则 stub 在编译期带通用资源，版本号只写进 manifest，并记录取舍）。
+- 输出文件名沿用当前约定：`Clash Nyanpasu_<ver>_<x64|arm64>-setup.exe`，`download` 模式的产物放 `nsis-updater/` 子目录，`.nsis.zip` 内是该 exe。保持现有上传改名、`updater-platforms.ts` 与 `central-publication.ts` 无需改动；“nsis”字样成为历史名称，在脚本注释中说明。
+- bundler 自身不调用网络。stub 是输入而不是 bundler 内嵌的二进制，所以修改安装器 UI 不需要重编 bundler，修改 bundler 也不需要重编 stub。
+
+### 7.2 安装器配置
+
+产品相关、但 `tauri.conf.json` 没有的安装器选项放 clash-nyanpasu 的 `backend/tauri/installer.toml`：
+
+```toml
+[processes]  # StopProcesses 名单
+names = [
+  'Clash Nyanpasu.exe',
+  'clash.exe',
+  'clash-rs.exe',
+  'clash-rs-alpha.exe',
+  'mihomo.exe',
+  'mihomo-alpha.exe',
+  'meow.exe',
+  'meow-alpha.exe'
+]
+```
+
+插件本身编译在 stub 里；配置只决定开关与参数，写进 manifest 供运行时读取。
+
+### 7.3 速度
+
+- 应用编译不变（`tauri build --no-bundle`）。stub 与 bundler 在本仓库的 release workflow 中编译（benchmark 中 Slint PoC 全量 71 s、增量 35 s，fat LTO 链接占大部分），clash-nyanpasu 的 CI 只下载预编译产物，不编译 Slint。
+- 打包本身只有压缩与写文件；目标是在 CI 机器上单个变体 < 30 s（实施后实测记录）。
+- 与现在相比省去 `tauri bundle` 为 `v1Compatible` 额外重跑一遍 makensis 的时间。
+
+### 7.4 updater 签名
+
+`.sig` 必须与 Tauri 完全一致（minisign 签名框整体 base64，可信注释含 `timestamp`、`file`、`version`），否则 `updater-platforms.ts` 的版本校验与插件验签都会失败。继续调用现有的 `tauri signer sign --app-version`（`sign-nightly-updater.ts` 已这样做），由 clash-nyanpasu 的新 Deno 任务 `release:sign-windows-updater` 对 `-setup.exe` 与 `.nsis.zip` 签名；bundler 不重新实现 minisign，也不接触 updater 私钥。
+
+## 8. 与 Tauri 升级机制的兼容
+
+### 8.1 三种调用方
+
+| 调用方                                                | 下载            | 运行方式                                                                                     | 新安装器必须做到                                                                |
+| ----------------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 已发布的 Tauri 2 应用（当前 v1Compatible 清单）       | `.nsis.zip`     | 解压，`ShellExecute open` 运行 `<...>-setup.exe /P /UPDATE /R /ARGS ...`，应用随即 `exit(0)` | zip 内放 setup.exe；接受这组参数；从现有 NSIS 安装原地接管                      |
+| 将来的 Tauri 2 应用（`createUpdaterArtifacts: true`） | 裸 `-setup.exe` | 写成临时 `<app>-<ver>-installer.exe` 后运行，参数同上                                        | 同上；清单生成器改为收录 `nsis-updater/*-setup.exe`（即现在的 `*-updater.exe`） |
+| 更早的 Tauri 1 应用                                   | `.nsis.zip`     | `/P /R /NS /UPDATE /ARGS <不转义>`                                                           | 接受 `/NS` 与不转义参数                                                         |
+
+切换到 v2 产物只需改 `tauri.conf.json` 的 `createUpdaterArtifacts` 与 `updater-platforms.ts` 的匹配规则；安装器不区分自己是怎么被下载的。v2 切换前必须保留 `.nsis.zip`，直到不再支持仍在用 v1Compatible 清单的旧版本——这是发布策略决定，不由本 spec 规定时间。
+
+### 8.2 提权
+
+- stub 清单声明 `asInvoker`，同时禁用 Windows 对文件名含 setup / installer 的自动提权启发式（插件写出的临时文件名正含 `installer`）。
+- 范围决定权限：读 Uninstall 键所在根（HKCU / HKLM）判断已有安装范围；per-machine 或目标目录不可写时，以 `runas` 重新启动自身并传递相同参数，原进程等待其退出并转发退出码（benchmark U2 已验证 17/17）。per-user 更新全程不弹 UAC——当前 NSIS `both` 模式用 `MULTIUSER_EXECUTIONLEVEL Highest`，管理员用户每次更新都会弹 UAC，这是行为改进。
+- 启动应用一律以未提权身份（benchmark U3 50/50）。
+- 插件的 `ShellExecute open` 不会提权；已运行旧版的应用此时已经退出，提权提示由新安装器自身发出，不影响交接。
+
+### 8.3 交接时序
+
+插件已在 `ShellExecute` 前调用 `on_before_exit`（应用的 `shutdown_before_exit_blocking`）并立即 `exit(0)`。安装器的 `StopApp` 阶段仍需等待：先等待主程序进程退出（有上限，超时后走 `StopProcesses` 的询问 / 结束逻辑），再替换文件。等待在引擎线程进行，界面保持响应（benchmark：旧版退出到新版启动约 40 ms）。
+
+### 8.4 从 NSIS 安装接管
+
+- 识别：Uninstall 键存在且 `UninstallString` 指向 NSIS `uninstall.exe`（无 `install-manifest.json`）。
+- 更新模式（含 `/UPDATE`）不调用旧 `uninstall.exe`（与 Tauri NSIS 一致），直接按 §5.2 覆盖，用“已知 NSIS 文件集”清理旧文件，覆盖 `uninstall.exe` 为新卸载器，重写注册表。
+- 非更新模式下选择“先卸载”时，旧版若是 NSIS 安装，运行旧 `uninstall.exe /UPDATE _?=<dir>`（与当前 NSIS 相同，只删文件、保留集成）后继续；旧版若是本安装器，直接走内部卸载流程。
+- 接管后的首次卸载由新卸载器完成，因此新卸载器必须覆盖 NSIS 卸载的全部行为（§6.2、§4.4）。
+
+## 9. 发布与 CI
+
+本仓库：
+
+1. release workflow 按 tag 编译 `nyanpasu-installer`（x86_64、aarch64）与 `nyanpasu-bundler`（x86_64），上传 release 附件并附 SHA-256 清单。
+
+clash-nyanpasu（沿用 enable-loopback 的做法）：
+
+1. 以 submodule `backend/nyanpasu-installer` 指向本仓库，gitlink 即版本 pin；`deno task prepare:check` 按该 submodule 的版本下载对应 release 附件并校验 SHA-256，不在主仓编译。
+2. `deps-build-windows-nsis.yaml`：保留 `tauri build --no-bundle`；用 `deno task bundle:windows`（包装 `nyanpasu-bundler pack`，读取 channel、arch、变体）替代 `tauri bundle --bundles nsis`；fixed 变体同样调用一次。
+3. 新增 `deno task release:sign-windows-updater`，替代 `tauri bundle` 内置签名与 nightly 的单独重签。
+4. 上传与清单脚本不变（§7.1 保持文件名）。
+5. 迁移期双轨：nightly 先切换，stable / beta 继续 NSIS；artifact 名不变，因此回退只需恢复 workflow 步骤。stable 切换后删除 `templates/installer.nsi`、`nsis-sidebar.bmp` 与 `tauri.conf.json` 中的 `nsis` 配置。
+
+## 10. 验证
+
+| 层                                                              | 内容                                                                                                                                                                                                                                         |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 单元                                                            | 参数解析（`GetOptions` 用例表，含 Tauri 1/2 两种 `/ARGS`）；载荷读写与损坏检测；文件事务在每一步注入失败后的回滚；卸载清单差集；生命周期在各阶段中止时的行为；内置插件用假 port                                                              |
+| bundler                                                         | 回填占位区后可读出载荷；先回填后签名仍可读出；覆盖文件合并结果与 `tauri -c` 一致；sidecar 后缀规则；bundle type 标记回填；输出文件名与 `updater-platforms.ts` 的匹配测试                                                                     |
+| Windows Sandbox E2E（复用 `bench/gui-selection` 的 `wsb` 驱动） | 全新 per-user / per-machine 安装；从 NSIS 安装的 rc.2 原地更新（两种范围）；用真实 Tauri 2 插件参数与 Tauri 1 参数触发更新；服务运行中更新与卸载；勾选 / 不勾选删除数据的卸载；降级被拒；`/S` 静默；无 WebView2 时 embed / download 两种安装 |
+| 端到端                                                          | nightly 双轨期内从上一 nightly 经应用内 updater 升级到新安装器构建，再升级一次（新 → 新）                                                                                                                                                    |
+
+未覆盖：Windows 10 实机（benchmark 也没有）、U4（提权窗口中的文件夹选择框与输入法），在 E2E 清单中列为手测项。
+
+## 11. 已裁定（2026-10-23）
+
+1. **updater 签名**：调用 `tauri signer sign`（更简单，已有先例），见 §7.4。
+2. **WiX/MSI**：不考虑，删除相关逻辑。
+3. **应用进程 hook**：只写协议（§4.3），第一版不实现。
+4. **产物文件名**：保持不变，含 “nsis” 字样的名称暂不改。
+5. **界面**：先出视觉稿，确认后再实现。
+6. **仓库**：独立仓库 `libnyanpasu/nyanpasu-installer`。组织为 GitHub Free 计划，没有 internal 可见性，先建为 private。
+
+## 12. 参考
+
+- Velopack hooks 与 Setup 布局：[`bins/src/windows/util.rs#L19-L62`](https://github.com/velopack/velopack/blob/59d55caa25676210b16a7bd858ad75104c5d7531/src/bins/src/windows/util.rs#L19-L62)，[`lib-rust/src/app.rs#L72-L226`](https://github.com/velopack/velopack/blob/59d55caa25676210b16a7bd858ad75104c5d7531/src/lib-rust/src/app.rs#L72-L226)，[`SetupBundle.cs#L8-L80`](https://github.com/velopack/velopack/blob/59d55caa25676210b16a7bd858ad75104c5d7531/src/vpk/Velopack.Packaging.Windows/SetupBundle.cs#L8-L80)，[`commands/apply_windows_impl.rs#L58-L200`](https://github.com/velopack/velopack/blob/59d55caa25676210b16a7bd858ad75104c5d7531/src/bins/src/windows/commands/apply_windows_impl.rs#L58-L200)
+- Tauri 2 updater 安装：[`plugins/updater/src/updater.rs#L1009-L1201`](https://github.com/tauri-apps/plugins-workspace/blob/c75459d8996b8e7097d556de4e9948bd730f6e9c/plugins/updater/src/updater.rs#L1009-L1201)，平台键 [`#L743-L773`](https://github.com/tauri-apps/plugins-workspace/blob/c75459d8996b8e7097d556de4e9948bd730f6e9c/plugins/updater/src/updater.rs#L743-L773)
+- tauri-bundler：[`nsis/installer.nsi`](https://github.com/tauri-apps/tauri/blob/c464ef928c35d7eedd64bcd5df16b62b3393b7fa/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)，[`updater_bundle.rs#L121-L196`](https://github.com/tauri-apps/tauri/blob/c464ef928c35d7eedd64bcd5df16b62b3393b7fa/crates/tauri-bundler/src/bundle/updater_bundle.rs#L121-L196)，bundle type 标记 [`bundle.rs#L40-L98`](https://github.com/tauri-apps/tauri/blob/c464ef928c35d7eedd64bcd5df16b62b3393b7fa/crates/tauri-bundler/src/bundle.rs#L40-L98)，签名格式 [`updater_signature.rs#L131-L190`](https://github.com/tauri-apps/tauri/blob/c464ef928c35d7eedd64bcd5df16b62b3393b7fa/crates/tauri-cli/src/helpers/updater_signature.rs#L131-L190)
+- Tauri 1 updater：[`core/tauri/src/updater/core.rs#L907-L1096`](https://github.com/tauri-apps/tauri/blob/0a9a39b662ef73e8771c99e8ae12cdfd00ec5a49/core/tauri/src/updater/core.rs#L907-L1096)

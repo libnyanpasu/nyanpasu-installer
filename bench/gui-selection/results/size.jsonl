@@ -1,0 +1,6 @@
+{"tag": "size", "label": "win32", "files": 1, "bytes": 375808, "exe_bytes": 375808, "xz_bytes": 160768, "xz_decompress_ms": 6.1, "xz_compress_s": 0.07}
+{"tag": "size", "label": "slint", "files": 1, "bytes": 8629248, "exe_bytes": 8629248, "xz_bytes": 3712076, "xz_decompress_ms": 152.8, "xz_compress_s": 1.84}
+{"tag": "size", "label": "iced", "files": 1, "bytes": 5340160, "exe_bytes": 5340160, "xz_bytes": 1868252, "xz_decompress_ms": 67.9, "xz_compress_s": 1.19}
+{"tag": "size", "label": "iced-soft", "files": 1, "bytes": 2547200, "exe_bytes": 2547200, "xz_bytes": 914608, "xz_decompress_ms": 33.6, "xz_compress_s": 0.49}
+{"tag": "size", "label": "reactor", "files": 207, "bytes": 61222207, "exe_bytes": 1506816, "xz_bytes": 14843724, "xz_decompress_ms": 578.4, "xz_compress_s": 18.06}
+{"tag": "size", "label": "reactor-pruned", "files": 38, "bytes": 56911343, "exe_bytes": 1506816, "xz_bytes": 14270696, "xz_decompress_ms": 549.2, "xz_compress_s": 16.68}

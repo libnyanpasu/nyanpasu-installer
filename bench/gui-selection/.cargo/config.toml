@@ -1,0 +1,3 @@
+# Every PoC links the CRT statically so a clean Windows install needs no VC++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ['-C', 'target-feature=+crt-static']

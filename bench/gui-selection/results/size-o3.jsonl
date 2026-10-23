@@ -1,0 +1,5 @@
+{"tag": "size-o3", "exe": "poc-win32", "bytes": 400384}
+{"tag": "size-o3", "exe": "poc-slint", "bytes": 10736128}
+{"tag": "size-o3", "exe": "poc-iced", "bytes": 7779328}
+{"tag": "size-o3", "exe": "poc-iced-soft", "bytes": 3318784}
+{"tag": "size-o3", "exe": "poc-reactor", "bytes": 2115072}

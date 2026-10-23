@@ -1,0 +1,5 @@
+{"tag": "buildtime", "crate": "poc-win32", "clean_s": 13.7, "incremental_s": 2.6}
+{"tag": "buildtime", "crate": "poc-slint", "clean_s": 71.4, "incremental_s": 35.2}
+{"tag": "buildtime", "crate": "poc-iced", "clean_s": 68.8, "incremental_s": 48.9}
+{"tag": "buildtime", "crate": "poc-iced-soft", "clean_s": 39.7, "incremental_s": 17.9}
+{"tag": "buildtime", "crate": "poc-reactor", "clean_s": 35.8, "incremental_s": 14.2}

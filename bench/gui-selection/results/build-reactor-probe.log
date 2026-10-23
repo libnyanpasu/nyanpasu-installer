@@ -1,0 +1,50 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling windows-link v0.100.0
+   Compiling windows-link v0.2.1
+   Compiling windows-reactor-setup v0.100.0
+   Compiling rustc-hash v2.1.3
+   Compiling windows-strings v0.100.0
+   Compiling windows-result v0.100.0
+   Compiling windows-threading v0.100.0
+   Compiling windows-result v0.4.1
+   Compiling windows-strings v0.5.1
+   Compiling windows-threading v0.2.1
+   Compiling poc-reactor v0.0.0 (G:\Programs\Rust\clash-nyanpasu\tools\installer-gui-bench\crates\poc-reactor)
+   Compiling windows-core v0.100.0
+   Compiling windows-time v0.100.0
+   Compiling windows-collections v0.100.0
+   Compiling windows-future v0.100.0
+   Compiling windows-numerics v0.100.0
+   Compiling syn v2.0.119
+   Compiling windows-reference v0.100.0
+   Compiling windows-reactor v0.100.0
+   Compiling windows-implement v0.60.2
+   Compiling windows-interface v0.59.3
+   Compiling windows-core v0.62.2
+   Compiling windows-future v0.3.2
+   Compiling windows-numerics v0.3.1
+   Compiling windows-collections v0.3.2
+   Compiling windows v0.62.2
+   Compiling installer-core v0.0.0 (G:\Programs\Rust\clash-nyanpasu\tools\installer-gui-bench\crates\installer-core)
+warning: unused dependency `installer-core`
+ --> crates\poc-reactor\Cargo.toml:8:1
+  |
+8 | installer-core.workspace = true
+  | ^^^^^^^^^^^^^^
+  |
+  = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `installer-core`
+warning: unused dependency `windows-reactor`
+ --> crates\poc-reactor\Cargo.toml:9:1
+  |
+9 | windows-reactor.workspace = true
+  | ^^^^^^^^^^^^^^^
+  |
+help: consider removing the dependency on `windows-reactor`
+warning: `poc-reactor` (manifest) generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 20.53s

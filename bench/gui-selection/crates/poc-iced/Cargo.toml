@@ -1,0 +1,17 @@
+[package]
+name = 'poc-iced'
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+default = ['gpu']
+# Default Iced rendering: wgpu with tiny-skia fallback.
+gpu = ['iced/wgpu', 'iced/tiny-skia']
+# tiny-skia only; the `iced-soft` comparison build.
+soft = ['iced/tiny-skia']
+
+[dependencies]
+installer-core.workspace = true
+raw-window-handle = '0.6'
+iced = { workspace = true, features = ['crisp', 'thread-pool'] }

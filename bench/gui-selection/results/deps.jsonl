@@ -1,0 +1,5 @@
+{"tag":"deps","crate":"poc-win32","features":"","normal_crates":17,"normal_and_build_crates":17}
+{"tag":"deps","crate":"poc-slint","features":"","normal_crates":229,"normal_and_build_crates":234}
+{"tag":"deps","crate":"poc-iced","features":"","normal_crates":165,"normal_and_build_crates":171}
+{"tag":"deps","crate":"poc-iced","features":"--no-default-features --features soft","normal_crates":108,"normal_and_build_crates":111}
+{"tag":"deps","crate":"poc-reactor","features":"","normal_crates":29,"normal_and_build_crates":30}
