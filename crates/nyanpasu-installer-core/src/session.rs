@@ -161,6 +161,8 @@ pub struct Snapshot {
     pub log_path: PathBuf,
     pub ready: bool,
     pub busy: bool,
+    /// Hide the parent's UI while the elevation port waits for the child.
+    pub elevating: bool,
     pub can_cancel: bool,
     pub can_finish: bool,
     pub can_close: bool,
@@ -401,6 +403,7 @@ fn initial(w: &Wizard, log_path: PathBuf) -> Snapshot {
         log_path,
         ready: false,
         busy: true,
+        elevating: false,
         can_cancel: false,
         can_finish: false,
         can_close: false,
@@ -566,6 +569,7 @@ impl State {
                     return Ok(());
                 }
                 self.view.busy = true;
+                self.view.elevating = action == StartAction::Elevate;
                 self.view.can_cancel = action == StartAction::Run;
                 self.cancel.store(false, Ordering::Release);
                 let plan = Plan::from_wizard(&self.wizard);
@@ -712,6 +716,7 @@ impl State {
                         self.apply_progress(event);
                     }
                     self.view.busy = false;
+                    self.view.elevating = false;
                     self.view.can_cancel = false;
                     self.view.pending_prompt = None;
                     self.prompt_answer = None;

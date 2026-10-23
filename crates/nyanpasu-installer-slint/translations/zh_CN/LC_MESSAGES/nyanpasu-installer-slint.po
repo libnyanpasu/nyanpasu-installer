@@ -9,8 +9,8 @@ msgstr ""
 msgid "Some programs are still running"
 msgstr "以下程序仍在运行"
 
-msgid "Setup needs to close them to continue. Active proxy connections will be interrupted."
-msgstr "需要关闭它们才能继续，当前的代理连接会中断。"
+msgid "Setup needs to close these programs to continue."
+msgstr "需要关闭这些程序才能继续。"
 
 msgid "Cancel setup"
 msgstr "取消安装"
@@ -18,17 +18,14 @@ msgstr "取消安装"
 msgid "Close and continue"
 msgstr "关闭并继续"
 
-msgid "Clash Nyanpasu Setup"
-msgstr "Clash Nyanpasu 安装程序"
+msgid "{} Setup"
+msgstr "{} 安装程序"
 
 msgid "Installation options"
 msgstr "安装选项"
 
-msgid "Clash Nyanpasu {} · {}"
-msgstr "Clash Nyanpasu {} · {}"
-
-msgid "Clash Nyanpasu {} is installed"
-msgstr "已安装 Clash Nyanpasu {}"
+msgid "{} {} is installed"
+msgstr "已安装 {} {}"
 
 msgid "Choose how to install version {}"
 msgstr "选择安装 {} 版本的方式"
@@ -36,29 +33,29 @@ msgstr "选择安装 {} 版本的方式"
 msgid "License"
 msgstr "许可证"
 
-msgid "Uninstalling Clash Nyanpasu"
-msgstr "正在卸载 Clash Nyanpasu"
+msgid "Uninstalling {}"
+msgstr "正在卸载 {}"
 
-msgid "Installing Clash Nyanpasu {}"
-msgstr "正在安装 Clash Nyanpasu {}"
+msgid "Installing {} {}"
+msgstr "正在安装 {} {}"
 
 msgid "Please wait while setup finishes."
-msgstr "请稍候，马上就好。"
+msgstr "请等待安装完成。"
 
-msgid "Uninstall Clash Nyanpasu {}"
-msgstr "卸载 Clash Nyanpasu {}"
+msgid "Uninstall {} {}"
+msgstr "卸载 {} {}"
 
-msgid "Install Clash Nyanpasu"
-msgstr "安装 Clash Nyanpasu"
+msgid "Install {}"
+msgstr "安装 {}"
 
-msgid "Version {} · {}"
-msgstr "版本 {} · {}"
+msgid "Version {}"
+msgstr "版本 {}"
 
-msgid "Installs for your account to {}"
-msgstr "将为当前用户安装到 {}"
+msgid "Install location: {}"
+msgstr "安装位置：{}"
 
-msgid "By installing, you agree to the"
-msgstr "安装即表示你同意"
+msgid "By installing, you agree to the GNU GPL v3.0 license"
+msgstr "安装即表示你同意 GNU GPL v3.0 许可证"
 
 msgid "GNU GPL v3.0 license"
 msgstr "GNU GPL v3.0 许可证"
@@ -84,6 +81,12 @@ msgstr "安装位置"
 msgid "Browse…"
 msgstr "浏览…"
 
+msgid "The existing installation location is locked."
+msgstr "无法更改现有安装的位置。"
+
+msgid "This folder is not writable. Choose another folder or switch to All users."
+msgstr "此文件夹不可写。请选择其他文件夹或切换到所有用户。"
+
 msgid "Create a desktop shortcut"
 msgstr "创建桌面快捷方式"
 
@@ -102,53 +105,44 @@ msgstr "用 {} 覆盖较新的版本"
 msgid "Keeps your settings and data and replaces the program files."
 msgstr "保留设置与数据，只替换程序文件。"
 
-msgid "Uninstall"
-msgstr "卸载"
-
 msgid "Uninstall first, then install"
 msgstr "先卸载，再安装"
-
-msgid "Removes Clash Nyanpasu from this computer."
-msgstr "从此电脑移除 Clash Nyanpasu。"
 
 msgid "Removes the old program files before installing. Settings and data are kept."
 msgstr "安装前先移除旧的程序文件，设置与数据仍会保留。"
 
-msgid "Clash Nyanpasu has been uninstalled"
-msgstr "Clash Nyanpasu 已卸载"
+msgid "Uninstall"
+msgstr "卸载"
 
-msgid "Clash Nyanpasu {} is ready"
-msgstr "Clash Nyanpasu {} 已安装完成"
+msgid "Remove this application from your computer."
+msgstr "从此电脑移除此应用。"
 
-msgid "Thanks for using Clash Nyanpasu."
-msgstr "感谢使用 Clash Nyanpasu。"
+msgid "Downgrading is disabled for this installer."
+msgstr "此安装程序不允许降级。"
+
+msgid "{} has been uninstalled"
+msgstr "{} 已卸载"
+
+msgid "{} {} is ready"
+msgstr "{} {} 已安装完成"
+
+msgid "Thanks for using {}."
+msgstr "感谢使用 {}。"
 
 msgid "You can find it in the Start menu."
 msgstr "可以在开始菜单中找到它。"
 
-msgid "Start Clash Nyanpasu now"
-msgstr "立即启动 Clash Nyanpasu"
+msgid "Start {} now"
+msgstr "立即启动 {}"
 
-msgid "Uninstall did not finish"
-msgstr "卸载未完成"
-
-msgid "Installation did not finish"
-msgstr "安装未完成"
-
-msgid "All changes were rolled back. The previous installation, if any, is unchanged."
-msgstr "所有更改均已撤销，原有安装（如有）不受影响。"
+msgid "See the technical details and log for more information."
+msgstr "更多信息请查看技术详情与日志。"
 
 msgid "Setup will remove:"
 msgstr "将移除："
 
 msgid "The program files and shortcuts"
 msgstr "程序文件与快捷方式"
-
-msgid "Nyanpasu Service, if it is installed"
-msgstr "Nyanpasu 服务（如已安装）"
-
-msgid "Start-at-login and clash:// link handling"
-msgstr "开机自启与 clash:// 链接关联"
 
 msgid "Also delete settings, profiles and logs"
 msgstr "同时删除设置、订阅与日志"
@@ -159,9 +153,6 @@ msgstr "删除后无法恢复。不勾选则保留，重新安装后可继续使
 msgid "Customize"
 msgstr "自定义"
 
-msgid "Install"
-msgstr "安装"
-
 msgid "Back"
 msgstr "返回"
 
@@ -171,20 +162,107 @@ msgstr "隐藏详细信息"
 msgid "Show details"
 msgstr "显示详细信息"
 
-msgid "Finish"
-msgstr "完成"
-
 msgid "Copy details"
 msgstr "复制详细信息"
-
-msgid "Open log"
-msgstr "打开日志"
-
-msgid "Close"
-msgstr "关闭"
 
 msgid "Cancel"
 msgstr "取消"
 
-msgid "Updating Clash Nyanpasu"
-msgstr "正在更新 Clash Nyanpasu"
+msgid "Finish"
+msgstr "完成"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Updating {}"
+msgstr "正在更新 {}"
+
+msgid "Stop running programs"
+msgstr "停止正在运行的程序"
+
+msgid "Copy program files"
+msgstr "复制程序文件"
+
+msgid "Register with Windows"
+msgstr "写入系统设置"
+
+msgid "Create shortcuts"
+msgstr "创建快捷方式"
+
+msgid "Remove program files"
+msgstr "移除程序文件"
+
+msgid "Restore previous files"
+msgstr "恢复原有文件"
+
+msgid "Install WebView2"
+msgstr "安装 WebView2"
+
+msgid "The installation folder is not writable."
+msgstr "安装文件夹不可写。"
+
+msgid "Setup was cancelled"
+msgstr "安装已取消"
+
+msgid "Installation did not finish"
+msgstr "安装未完成"
+
+msgid "Uninstall did not finish"
+msgstr "卸载未完成"
+
+msgid "Install"
+msgstr "安装"
+
+msgid "Update"
+msgstr "更新"
+
+msgid "Downgrade"
+msgstr "降级"
+
+msgid "Reinstall"
+msgstr "重新安装"
+
+msgid "Prepare setup"
+msgstr "准备安装程序"
+
+msgid "Prepare installation"
+msgstr "准备安装"
+
+msgid "Verify installed files"
+msgstr "验证已安装文件"
+
+msgid "Complete installation"
+msgstr "完成安装"
+
+msgid "Prepare uninstall"
+msgstr "准备卸载"
+
+msgid "Complete uninstall"
+msgstr "完成卸载"
+
+msgid "Launch application"
+msgstr "启动应用"
+
+msgid "Copying {} ({} of {})"
+msgstr "正在复制 {}（{}/{}）"
+
+msgid "Waiting for {}"
+msgstr "正在等待 {}"
+
+msgid "Process: {}"
+msgstr "进程：{}"
+
+msgid "Warning — {} / {}: {}"
+msgstr "警告 — {} / {}：{}"
+
+msgid "Ignored option: {}"
+msgstr "已忽略选项：{}"
+
+msgid "Completed (exit code {})"
+msgstr "已完成（退出代码 {}）"
+
+msgid "Could not perform this action: {}"
+msgstr "无法执行此操作：{}"
+
+msgid "View license"
+msgstr "查看许可证"

@@ -2644,6 +2644,18 @@ dependencies = [
 [[package]]
 name = "nyanpasu-installer"
 version = "0.1.0"
+dependencies = [
+ "editpe",
+ "memmap2",
+ "nyanpasu-bundler",
+ "nyanpasu-installer-core",
+ "nyanpasu-installer-format",
+ "nyanpasu-installer-slint",
+ "serde_json",
+ "snafu",
+ "tempfile",
+ "windows",
+]
 
 [[package]]
 name = "nyanpasu-installer-core"
@@ -2677,10 +2689,16 @@ dependencies = [
 name = "nyanpasu-installer-slint"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "i-slint-backend-winit",
+ "nyanpasu-installer-core",
  "png",
+ "raw-window-handle",
  "slint",
  "slint-build",
+ "snafu",
+ "strum 0.27.2",
+ "windows",
 ]
 
 [[package]]
@@ -3778,6 +3796,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "unicode-segmentation",
  "vtable",

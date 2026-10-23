@@ -6,23 +6,20 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-# Kept on the same Slint release as clash-nyanpasu's other Slint processes.
-slint = { version = '=1.18.1', default-features = false, features = [
-  'std',
-  'compat-1-2',
-  'renderer-software',
-] }
-# Used directly, as in clash-nyanpasu's crash reporter, rather than through
-# Slint's backend selector. It also brings the PNG and SVG decoders the UI needs.
-# Internal Slint crates only stay compatible within a release, hence the exact pin.
-i-slint-backend-winit = { version = '=1.18.1', default-features = false, features = [
-  'renderer-software',
-] }
+nyanpasu-installer-core = { path = '../nyanpasu-installer-core' }
+slint.workspace = true
+# Direct backend avoids Slint's selector and its muda dependency.
+i-slint-backend-winit.workspace = true
+snafu.workspace = true
+strum.workspace = true
+raw-window-handle.workspace = true
+arboard.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ['Win32_Foundation', 'Win32_Globalization', 'Win32_System_Com', 'Win32_UI_Shell'] }
 
 [dev-dependencies]
-png = '0.18'
+png.workspace = true
 
 [build-dependencies]
-slint-build = { version = '=1.18.1', default-features = false, features = [
-  'compat-1-18',
-] }
+slint-build.workspace = true

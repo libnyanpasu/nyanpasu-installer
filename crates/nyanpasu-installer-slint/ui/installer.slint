@@ -23,6 +23,7 @@ export enum StepState {
     pending,
     active,
     done,
+    failed,
 }
 
 export struct Step {
@@ -45,19 +46,22 @@ component Dim inherits Text {
 }
 
 component SectionTitle inherits Text {
+    wrap: word-wrap;
     color: Palette.foreground;
     font-size: 14px;
     font-weight: 600;
 }
 
 component Link inherits Text {
+    in property <bool> enabled: true;
     callback clicked;
     color: touch.has-hover ? Brand.accent.brighter(0.3) : Palette.accent-background;
     accessible-role: button;
     accessible-label: self.text;
-    accessible-action-default => { root.clicked(); }
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     touch := TouchArea {
         mouse-cursor: pointer;
+        enabled: root.enabled;
         clicked => { root.clicked(); }
     }
 }
@@ -116,7 +120,7 @@ component OptionCard inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-label: root.title;
     accessible-description: root.description;
-    accessible-action-default => { root.clicked(); }
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     border-radius: 6px;
     border-width: root.selected ? 2px : 1px;
     border-color: root.selected ? Palette.accent-background : Palette.border;
@@ -184,6 +188,10 @@ component StepItem inherits HorizontalLayout {
             width: 18px;
             height: 18px;
             indeterminate: true;
+        }
+        if root.step.state == StepState.failed: Rectangle {
+            border-radius: 9px; background: Brand.danger;
+            Text { text: "×"; color: white; horizontal-alignment: center; }
         }
         if root.step.state == StepState.pending: Rectangle {
             border-radius: 9px;
@@ -281,7 +289,7 @@ component Prompt inherits Rectangle {
                 }
             }
             Text {
-                text: @tr("Setup needs to close them to continue. Active proxy connections will be interrupted.");
+                text: @tr("Setup needs to close these programs to continue.");
                 color: Palette.foreground;
                 wrap: word-wrap;
             }
@@ -316,7 +324,7 @@ component Prompt inherits Rectangle {
 }
 
 export component InstallerWindow inherits Window {
-    title: @tr("Clash Nyanpasu Setup");
+    title: @tr("{} Setup", root.product);
     icon: @image-url("icon.png");
     preferred-width: 640px;
     preferred-height: 480px;
@@ -327,20 +335,44 @@ export component InstallerWindow inherits Window {
 
     in property <Page> page;
     in property <string> version;
-    in property <string> arch;
+    in property <string> product;
+    in property <string> primary-text;
+    in property <bool> can-primary;
+    in property <bool> can-back;
+    in property <bool> can-customize;
+    in property <bool> can-language;
+    in property <bool> can-scope;
+    in property <bool> scope-user;
+    in property <bool> scope-machine;
+    in property <bool> can-directory;
+    in property <bool> location-locked;
+    in property <bool> directory-unwritable;
+    in property <bool> can-desktop;
+    in property <bool> can-launch;
+    in property <bool> can-remove;
+    in property <bool> can-cancel;
+    in property <bool> can-close;
+    in property <bool> can-finish;
+    in property <bool> has-license;
+    in property <bool> can-license;
+    in property <bool> can-maintenance;
+    in property <bool> offer-overwrite;
+    in property <bool> offer-uninstall-first;
+    in property <bool> offer-uninstall;
+    in property <bool> downgrade-denied;
+    in property <string> failure-title;
+    in property <string> log-path;
+    in-out property <string> interaction-error;
     in property <[string]> languages;
     in-out property <int> language;
     // Options
     in-out property <bool> per-machine;
     in-out property <string> install-dir;
-    in property <string> space-text;
     in-out property <bool> desktop-shortcut: true;
     // Maintenance
     in property <string> installed-version;
     in property <Existing> existing;
-    // From `allowDowngrades`: when false, a downgrade must uninstall first.
-    in property <bool> allow-downgrade: true;
-    in-out property <bool> uninstall-first;
+    in property <int> maintenance;
     // Progress
     in property <bool> uninstalling;
     in property <float> progress;
@@ -349,6 +381,7 @@ export component InstallerWindow inherits Window {
     in-out property <bool> show-log;
     in property <string> log-text;
     in property <bool> prompt-visible;
+    in property <string> prompt-id;
     in property <string> prompt-processes;
     // Result
     in-out property <bool> launch-after: true;
@@ -369,15 +402,20 @@ export component InstallerWindow inherits Window {
     callback prompt-answered(bool);
     callback finish();
     callback copy-details();
-    callback open-log();
+    callback scope-selected(bool);
+    callback directory-edited(string);
+    callback maintenance-selected(int);
+    callback desktop-changed(bool);
+    callback launch-changed(bool);
+    callback remove-changed(bool);
 
     VerticalLayout {
         if root.page == Page.options: Banner {
             title: @tr("Installation options");
-            subtitle: @tr("Clash Nyanpasu {} · {}", root.version, root.arch);
+            subtitle: root.product + " " + root.version;
         }
         if root.page == Page.maintenance: Banner {
-            title: @tr("Clash Nyanpasu {} is installed", root.installed-version);
+            title: @tr("{} {} is installed", root.product, root.installed-version);
             subtitle: @tr("Choose how to install version {}", root.version);
         }
         if root.page == Page.license: Banner {
@@ -385,11 +423,11 @@ export component InstallerWindow inherits Window {
             subtitle: "GNU General Public License v3.0";
         }
         if root.page == Page.progress: Banner {
-            title: root.uninstalling ? @tr("Uninstalling Clash Nyanpasu") : @tr("Installing Clash Nyanpasu {}", root.version);
+            title: root.uninstalling ? @tr("Uninstalling {}", root.product) : @tr("Installing {} {}", root.product, root.version);
             subtitle: @tr("Please wait while setup finishes.");
         }
         if root.page == Page.uninstall: Banner {
-            title: @tr("Uninstall Clash Nyanpasu {}", root.installed-version);
+            title: @tr("Uninstall {} {}", root.product, root.installed-version);
             subtitle: "";
         }
 
@@ -412,14 +450,15 @@ export component InstallerWindow inherits Window {
                     height: 8px;
                 }
                 Text {
-                    text: @tr("Install Clash Nyanpasu");
+                    text: @tr("Install {}", root.product);
                     color: Palette.foreground;
-                    font-size: 26px;
+                    font-size: 24px;
                     font-weight: 600;
+                    wrap: word-wrap;
                     horizontal-alignment: center;
                 }
                 Dim {
-                    text: @tr("Version {} · {}", root.version, root.arch);
+                    text: @tr("Version {}", root.version);
                     font-size: 13px;
                     horizontal-alignment: center;
                 }
@@ -427,21 +466,23 @@ export component InstallerWindow inherits Window {
                     height: 12px;
                 }
                 Dim {
-                    text: @tr("Installs for your account to {}", root.install-dir);
+                    text: @tr("Install location: {}", root.install-dir);
                     horizontal-alignment: center;
                     wrap: no-wrap;
                     overflow: elide;
                 }
-                HorizontalLayout {
+                if root.has-license: VerticalLayout {
                     alignment: center;
                     spacing: 4px;
                     Dim {
-                        text: @tr("By installing, you agree to the");
-                        wrap: no-wrap;
+                        text: @tr("By installing, you agree to the GNU GPL v3.0 license");
+                        horizontal-alignment: center;
                     }
                     Link {
-                        text: @tr("GNU GPL v3.0 license");
+                        text: @tr("View license");
                         font-size: 12px;
+                        horizontal-alignment: center;
+                        enabled: root.can-license;
                         clicked => { root.show-license(); }
                     }
                 }
@@ -460,14 +501,16 @@ export component InstallerWindow inherits Window {
                         title: @tr("Only me");
                         description: @tr("No administrator rights needed. Recommended.");
                         selected: !root.per-machine;
-                        clicked => { root.per-machine = false; }
+                        enabled: root.can-scope && root.scope-user && !root.location-locked;
+                        clicked => { root.scope-selected(false); }
                     }
                     OptionCard {
                         title: @tr("All users");
                         description: @tr("Installs to Program Files. Requires administrator rights.");
                         selected: root.per-machine;
                         elevated: true;
-                        clicked => { root.per-machine = true; }
+                        enabled: root.can-scope && root.scope-machine && !root.location-locked;
+                        clicked => { root.scope-selected(true); }
                     }
                 }
                 Rectangle {
@@ -480,15 +523,20 @@ export component InstallerWindow inherits Window {
                     spacing: 8px;
                     LineEdit {
                         text <=> root.install-dir;
+                        enabled: root.can-directory && !root.location-locked;
+                        accepted => { root.directory-edited(self.text); }
                         accessible-label: @tr("Location");
                     }
                     Button {
                         text: @tr("Browse…");
+                        enabled: root.can-directory && !root.location-locked;
                         clicked => { root.browse(); }
                     }
                 }
-                Dim {
-                    text: root.space-text;
+                if root.location-locked: Dim { text: @tr("The existing installation location is locked."); }
+                if root.directory-unwritable: Dim {
+                    text: @tr("This folder is not writable. Choose another folder or switch to All users.");
+                    color: Brand.danger;
                 }
                 Rectangle {
                     height: 6px;
@@ -496,12 +544,22 @@ export component InstallerWindow inherits Window {
                 CheckBox {
                     text: @tr("Create a desktop shortcut");
                     checked <=> root.desktop-shortcut;
+                    enabled: root.can-desktop;
+                    toggled => { root.desktop-changed(self.checked); }
                 }
             }
 
+            if root.page == Page.options && root.has-license: Link {
+                text: @tr("GNU GPL v3.0 license");
+                x: 24px; y: parent.height - 24px;
+                enabled: root.can-license;
+                font-size: 12px;
+                clicked => { root.show-license(); }
+            }
+
             if root.page == Page.maintenance: VerticalLayout {
-                padding: 24px;
-                spacing: 12px;
+                padding: 20px;
+                spacing: 8px;
                 alignment: start;
                 if root.existing == Existing.newer: Rectangle {
                     border-radius: 6px;
@@ -525,16 +583,27 @@ export component InstallerWindow inherits Window {
                     title: root.existing == Existing.older ? @tr("Update to {}", root.version)
                         : root.existing == Existing.same ? @tr("Reinstall {}", root.version) : @tr("Install {} over the newer version", root.version);
                     description: @tr("Keeps your settings and data and replaces the program files.");
-                    enabled: root.existing != Existing.newer || root.allow-downgrade;
-                    selected: !root.uninstall-first;
-                    clicked => { root.uninstall-first = false; }
+                    enabled: root.can-maintenance && root.offer-overwrite;
+                    selected: root.maintenance == 0;
+                    clicked => { root.maintenance-selected(0); }
                 }
                 OptionCard {
-                    title: root.existing == Existing.same ? @tr("Uninstall") : @tr("Uninstall first, then install");
-                    description: root.existing == Existing.same ? @tr("Removes Clash Nyanpasu from this computer.")
-                        : @tr("Removes the old program files before installing. Settings and data are kept.");
-                    selected: root.uninstall-first;
-                    clicked => { root.uninstall-first = true; }
+                    title: @tr("Uninstall first, then install");
+                    enabled: root.can-maintenance && root.offer-uninstall-first;
+                    description: @tr("Removes the old program files before installing. Settings and data are kept.");
+                    selected: root.maintenance == 1;
+                    clicked => { root.maintenance-selected(1); }
+                }
+                if root.offer-uninstall: OptionCard {
+                    title: @tr("Uninstall");
+                    description: @tr("Remove this application from your computer.");
+                    enabled: root.can-maintenance;
+                    selected: root.maintenance == 2;
+                    clicked => { root.maintenance-selected(2); }
+                }
+                if root.downgrade-denied: Dim {
+                    text: @tr("Downgrading is disabled for this installer.");
+                    color: Brand.danger;
                 }
             }
 
@@ -568,6 +637,7 @@ export component InstallerWindow inherits Window {
                         step: step;
                     }
                 }
+                if root.show-log: Dim { text: root.log-path; wrap: no-wrap; overflow: elide; }
                 if root.show-log: TextEdit {
                     text: root.log-text;
                     read-only: true;
@@ -576,7 +646,7 @@ export component InstallerWindow inherits Window {
                 }
             }
 
-            if root.page == Page.finished: VerticalLayout {
+            if root.page == Page.finished && !root.show-log: VerticalLayout {
                 padding: 32px;
                 spacing: 10px;
                 alignment: center;
@@ -590,14 +660,15 @@ export component InstallerWindow inherits Window {
                     height: 6px;
                 }
                 Text {
-                    text: root.uninstalling ? @tr("Clash Nyanpasu has been uninstalled") : @tr("Clash Nyanpasu {} is ready", root.version);
+                    text: root.uninstalling ? @tr("{} has been uninstalled", root.product) : @tr("{} {} is ready", root.product, root.version);
                     color: Palette.foreground;
-                    font-size: 22px;
+                    font-size: 21px;
                     font-weight: 600;
+                    wrap: word-wrap;
                     horizontal-alignment: center;
                 }
                 Dim {
-                    text: root.uninstalling ? @tr("Thanks for using Clash Nyanpasu.") : @tr("You can find it in the Start menu.");
+                    text: root.uninstalling ? @tr("Thanks for using {}.", root.product) : @tr("You can find it in the Start menu.");
                     font-size: 13px;
                     horizontal-alignment: center;
                 }
@@ -605,13 +676,15 @@ export component InstallerWindow inherits Window {
                     alignment: center;
                     padding-top: 12px;
                     CheckBox {
-                        text: @tr("Start Clash Nyanpasu now");
+                        text: @tr("Start {} now", root.product);
                         checked <=> root.launch-after;
+                        enabled: root.can-launch;
+                        toggled => { root.launch-changed(self.checked); }
                     }
                 }
             }
 
-            if root.page == Page.failed: VerticalLayout {
+            if root.page == Page.failed && !root.show-log: VerticalLayout {
                 padding: 32px;
                 spacing: 10px;
                 alignment: center;
@@ -622,31 +695,32 @@ export component InstallerWindow inherits Window {
                     }
                 }
                 Text {
-                    text: root.uninstalling ? @tr("Uninstall did not finish") : @tr("Installation did not finish");
+                    text: root.failure-title;
                     color: Palette.foreground;
-                    font-size: 22px;
+                    font-size: 21px;
                     font-weight: 600;
+                    wrap: word-wrap;
                     horizontal-alignment: center;
                 }
                 Dim {
-                    text: @tr("All changes were rolled back. The previous installation, if any, is unchanged.");
+                    text: @tr("See the technical details and log for more information.");
                     font-size: 13px;
                     horizontal-alignment: center;
                 }
-                Rectangle {
-                    border-radius: 4px;
-                    background: Palette.alternate-background;
-                    height: error.preferred-height;
-                    error := VerticalLayout {
-                        padding: 12px;
-                        Text {
-                            text: root.error-text;
-                            color: Palette.foreground;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                    }
+                TextEdit {
+                    text: root.error-text;
+                    read-only: true;
+                    font-size: 12px;
+                    height: 120px;
                 }
+            }
+
+            if (root.page == Page.finished || root.page == Page.failed) && root.show-log: VerticalLayout {
+                padding: 24px;
+                spacing: 10px;
+                SectionTitle { text: root.page == Page.failed ? root.failure-title : @tr("Finish"); }
+                Dim { text: root.log-path; wrap: no-wrap; overflow: elide; }
+                TextEdit { text: root.log-text; read-only: true; font-size: 12px; }
             }
 
             if root.page == Page.uninstall: VerticalLayout {
@@ -664,14 +738,6 @@ export component InstallerWindow inherits Window {
                         text: "•  " + @tr("The program files and shortcuts");
                         font-size: 13px;
                     }
-                    Dim {
-                        text: "•  " + @tr("Nyanpasu Service, if it is installed");
-                        font-size: 13px;
-                    }
-                    Dim {
-                        text: "•  " + @tr("Start-at-login and clash:// link handling");
-                        font-size: 13px;
-                    }
                 }
                 Rectangle {
                     height: 8px;
@@ -679,6 +745,8 @@ export component InstallerWindow inherits Window {
                 CheckBox {
                     text: @tr("Also delete settings, profiles and logs");
                     checked <=> root.delete-data;
+                    enabled: root.can-remove;
+                    toggled => { root.remove-changed(self.checked); }
                 }
                 Dim {
                     text: @tr("Deleted data cannot be recovered. Leave this unchecked to keep it for a later reinstall.");
@@ -689,6 +757,7 @@ export component InstallerWindow inherits Window {
         if root.page == Page.welcome: Footer {
             ComboBox {
                 model: root.languages;
+                enabled: root.can-language;
                 current-index <=> root.language;
                 width: 140px;
                 selected => { root.language-selected(self.current-index); }
@@ -696,10 +765,12 @@ export component InstallerWindow inherits Window {
             Rectangle { }
             Button {
                 text: @tr("Customize");
+                enabled: root.can-customize;
                 clicked => { root.customize(); }
             }
             Button {
-                text: @tr("Install");
+                text: root.primary-text;
+                enabled: root.can-primary;
                 primary: true;
                 clicked => { root.install(); }
             }
@@ -707,11 +778,13 @@ export component InstallerWindow inherits Window {
         if root.page == Page.options || root.page == Page.maintenance: Footer {
             Button {
                 text: @tr("Back");
+                enabled: root.can-back;
                 clicked => { root.back(); }
             }
             Rectangle { }
             Button {
-                text: root.page == Page.maintenance && root.uninstall-first && root.existing == Existing.same ? @tr("Uninstall") : @tr("Install");
+                text: root.primary-text;
+                enabled: root.can-primary;
                 primary: true;
                 clicked => { root.proceed(); }
             }
@@ -720,6 +793,7 @@ export component InstallerWindow inherits Window {
             Rectangle { }
             Button {
                 text: @tr("Back");
+                enabled: root.can-back;
                 clicked => { root.back(); }
             }
         }
@@ -731,28 +805,50 @@ export component InstallerWindow inherits Window {
                     clicked => { root.show-log = !root.show-log; }
                 }
             }
+            Button {
+                text: @tr("Copy details");
+                clicked => { root.copy-details(); }
+            }
             Rectangle { }
+            Button {
+                text: @tr("Cancel");
+                enabled: root.can-cancel;
+                clicked => { root.cancel(); }
+            }
         }
         if root.page == Page.finished: Footer {
+            VerticalLayout {
+                alignment: center;
+                Link {
+                    text: root.show-log ? @tr("Hide details") : @tr("Show details");
+                    clicked => { root.show-log = !root.show-log; }
+                }
+            }
+            Button { text: @tr("Copy details"); clicked => { root.copy-details(); } }
             Rectangle { }
             Button {
                 text: @tr("Finish");
+                enabled: root.can-finish;
                 primary: true;
                 clicked => { root.finish(); }
             }
         }
         if root.page == Page.failed: Footer {
+            VerticalLayout {
+                alignment: center;
+                Link {
+                    text: root.show-log ? @tr("Hide details") : @tr("Show details");
+                    clicked => { root.show-log = !root.show-log; }
+                }
+            }
             Button {
                 text: @tr("Copy details");
                 clicked => { root.copy-details(); }
             }
-            Button {
-                text: @tr("Open log");
-                clicked => { root.open-log(); }
-            }
             Rectangle { }
             Button {
                 text: @tr("Close");
+                enabled: root.can-close;
                 primary: true;
                 clicked => { root.finish(); }
             }
@@ -761,16 +857,30 @@ export component InstallerWindow inherits Window {
             Rectangle { }
             Button {
                 text: @tr("Cancel");
+                enabled: root.can-close || root.can-cancel;
                 clicked => { root.cancel(); }
             }
             Button {
-                text: @tr("Uninstall");
+                text: root.primary-text;
+                enabled: root.can-primary;
                 primary: true;
                 clicked => { root.uninstall(); }
             }
         }
     }
 
+    if root.interaction-error != "": Rectangle {
+        x: 16px; y: 8px; width: parent.width - 32px;
+        height: message.preferred-height + 16px;
+        background: Palette.background;
+        border-width: 1px; border-color: Brand.danger;
+        message := Text {
+            x: 8px; y: 8px; width: parent.width - 16px;
+            text: root.interaction-error; wrap: word-wrap;
+            color: Brand.danger; font-size: 12px;
+        }
+        TouchArea { clicked => { root.interaction-error = ""; } }
+    }
     if root.prompt-visible: Prompt {
         processes: root.prompt-processes;
         cancel => { root.prompt-answered(false); }
@@ -780,7 +890,7 @@ export component InstallerWindow inherits Window {
 
 // Shown for updates started by the app (`/P /UPDATE`): progress only, no pages.
 export component UpdateWindow inherits Window {
-    title: @tr("Updating Clash Nyanpasu");
+    title: root.uninstalling ? @tr("Uninstalling {}", root.product) : root.from-version == "" ? @tr("Installing {} {}", root.product, root.to-version) : @tr("Updating {}", root.product);
     icon: @image-url("icon.png");
     preferred-width: 440px;
     preferred-height: 150px;
@@ -789,6 +899,8 @@ export component UpdateWindow inherits Window {
     background: Palette.background;
     default-font-size: 14px;
 
+    in property <string> product;
+    in property <bool> uninstalling;
     in property <string> from-version;
     in property <string> to-version;
     in property <float> progress;
@@ -809,11 +921,11 @@ export component UpdateWindow inherits Window {
             spacing: 6px;
             alignment: start;
             SectionTitle {
-                text: @tr("Updating Clash Nyanpasu");
+                text: root.title;
                 font-size: 16px;
             }
             Dim {
-                text: root.from-version + "  →  " + root.to-version;
+                text: root.from-version == "" ? root.to-version : root.from-version + "  →  " + root.to-version;
                 font-size: 13px;
             }
             Rectangle {
@@ -828,5 +940,47 @@ export component UpdateWindow inherits Window {
                 overflow: elide;
             }
         }
+    }
+}
+export global Texts {
+    out property <string> stop-apps: @tr("Stop running programs");
+    out property <string> copy-files: @tr("Copy program files");
+    out property <string> register: @tr("Register with Windows");
+    out property <string> shortcuts: @tr("Create shortcuts");
+    out property <string> remove-files: @tr("Remove program files");
+    out property <string> rollback: @tr("Restore previous files");
+    out property <string> webview: @tr("Install WebView2");
+    out property <string> downgrade-denied: @tr("Downgrading is disabled for this installer.");
+    out property <string> directory-unwritable: @tr("The installation folder is not writable.");
+    out property <string> cancelled: @tr("Setup was cancelled");
+    out property <string> installation-failed: @tr("Installation did not finish");
+    out property <string> uninstallation-failed: @tr("Uninstall did not finish");
+    out property <string> install: @tr("Install");
+    out property <string> upgrade: @tr("Update");
+    out property <string> downgrade: @tr("Downgrade");
+    out property <string> reinstall: @tr("Reinstall");
+    out property <string> uninstall: @tr("Uninstall");
+    out property <string> back: @tr("Back");
+    out property <string> finish: @tr("Finish");
+    out property <string> close: @tr("Close");
+    out property <string> init: @tr("Prepare setup");
+    out property <string> before-install: @tr("Prepare installation");
+    out property <string> after-files: @tr("Verify installed files");
+    out property <string> after-install: @tr("Complete installation");
+    out property <string> before-uninstall: @tr("Prepare uninstall");
+    out property <string> after-uninstall: @tr("Complete uninstall");
+    out property <string> launch: @tr("Launch application");
+    public function copying(file: string, index: int, total: int) -> string {
+        return @tr("Copying {} ({} of {})", file, index, total);
+    }
+    public function waiting(name: string) -> string { return @tr("Waiting for {}", name); }
+    public function process(name: string) -> string { return @tr("Process: {}", name); }
+    public function warning(phase: string, plugin: string, technical: string) -> string {
+        return @tr("Warning — {} / {}: {}", phase, plugin, technical);
+    }
+    public function unknown(option: string) -> string { return @tr("Ignored option: {}", option); }
+    public function completed(code: int) -> string { return @tr("Completed (exit code {})", code); }
+    public function action-error(technical: string) -> string {
+        return @tr("Could not perform this action: {}", technical);
     }
 }

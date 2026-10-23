@@ -3,7 +3,9 @@ use crate::{
     integration::{Shell, Shortcut, ShortcutLocation},
     model::Scope,
     plugins::Folders,
+    transaction::Fs,
 };
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -23,6 +25,21 @@ const AUMID: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
     pid: 5,
 };
+// IShellLink rejects verbatim paths returned by filesystem canonicalization.
+// Keep UTF-16 intact and translate only the two ordinary filesystem prefixes.
+fn shell_path(path: &Path) -> Vec<u16> {
+    let value = wide(path);
+    if value.starts_with(&wide(r"\\?\UNC\")[..8]) {
+        [vec![b'\\' as u16; 2], value[8..].to_vec()].concat()
+    } else if value.starts_with(&wide(r"\\?\")[..4])
+        && value.get(5) == Some(&(b':' as u16))
+        && value.get(6) == Some(&(b'\\' as u16))
+    {
+        value[4..].to_vec()
+    } else {
+        value
+    }
+}
 struct Apartment;
 impl Apartment {
     fn new() -> io::Result<Self> {
@@ -134,7 +151,8 @@ impl WindowsShell {
                 )
             };
             Ok(Shortcut {
-                target: text(&target).into(),
+                // The integration journal compares against Fs-normalized plan paths.
+                target: WindowsFs::default().normalize(Path::new(&text(&target)))?,
                 arguments: text(&args),
                 app_user_model_id: if id.is_empty() {
                     String::new()
@@ -154,12 +172,12 @@ impl WindowsShell {
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
                 .map_err(io::Error::other)?;
-            link.SetPath(pc(&wide(&shortcut.target)))
+            link.SetPath(pc(&shell_path(&shortcut.target)))
                 .map_err(io::Error::other)?;
             link.SetArguments(pc(&wide(&shortcut.arguments)))
                 .map_err(io::Error::other)?;
             if let Some(dir) = shortcut.target.parent() {
-                link.SetWorkingDirectory(pc(&wide(dir)))
+                link.SetWorkingDirectory(pc(&shell_path(dir)))
                     .map_err(io::Error::other)?;
             }
             let properties: IPropertyStore = link.cast().map_err(io::Error::other)?;

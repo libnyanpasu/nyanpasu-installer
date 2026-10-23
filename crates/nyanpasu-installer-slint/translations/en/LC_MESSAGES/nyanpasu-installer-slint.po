@@ -1,0 +1,268 @@
+msgid ""
+msgstr ""
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Some programs are still running"
+msgstr "Some programs are still running"
+
+msgid "Setup needs to close these programs to continue."
+msgstr "Setup needs to close these programs to continue."
+
+msgid "Cancel setup"
+msgstr "Cancel setup"
+
+msgid "Close and continue"
+msgstr "Close and continue"
+
+msgid "{} Setup"
+msgstr "{} Setup"
+
+msgid "Installation options"
+msgstr "Installation options"
+
+msgid "{} {} is installed"
+msgstr "{} {} is installed"
+
+msgid "Choose how to install version {}"
+msgstr "Choose how to install version {}"
+
+msgid "License"
+msgstr "License"
+
+msgid "Uninstalling {}"
+msgstr "Uninstalling {}"
+
+msgid "Installing {} {}"
+msgstr "Installing {} {}"
+
+msgid "Please wait while setup finishes."
+msgstr "Please wait while setup finishes."
+
+msgid "Uninstall {} {}"
+msgstr "Uninstall {} {}"
+
+msgid "Install {}"
+msgstr "Install {}"
+
+msgid "Version {}"
+msgstr "Version {}"
+
+msgid "Install location: {}"
+msgstr "Install location: {}"
+
+msgid "By installing, you agree to the GNU GPL v3.0 license"
+msgstr "By installing, you agree to the GNU GPL v3.0 license"
+
+msgid "GNU GPL v3.0 license"
+msgstr "GNU GPL v3.0 license"
+
+msgid "Install for"
+msgstr "Install for"
+
+msgid "Only me"
+msgstr "Only me"
+
+msgid "No administrator rights needed. Recommended."
+msgstr "No administrator rights needed. Recommended."
+
+msgid "All users"
+msgstr "All users"
+
+msgid "Installs to Program Files. Requires administrator rights."
+msgstr "Installs to Program Files. Requires administrator rights."
+
+msgid "Location"
+msgstr "Location"
+
+msgid "Browse…"
+msgstr "Browse…"
+
+msgid "The existing installation location is locked."
+msgstr "The existing installation location is locked."
+
+msgid "This folder is not writable. Choose another folder or switch to All users."
+msgstr "This folder is not writable. Choose another folder or switch to All users."
+
+msgid "Create a desktop shortcut"
+msgstr "Create a desktop shortcut"
+
+msgid "The installed version is newer than this one. Downgrading may not read settings written by the newer version."
+msgstr "The installed version is newer than this one. Downgrading may not read settings written by the newer version."
+
+msgid "Update to {}"
+msgstr "Update to {}"
+
+msgid "Reinstall {}"
+msgstr "Reinstall {}"
+
+msgid "Install {} over the newer version"
+msgstr "Install {} over the newer version"
+
+msgid "Keeps your settings and data and replaces the program files."
+msgstr "Keeps your settings and data and replaces the program files."
+
+msgid "Uninstall first, then install"
+msgstr "Uninstall first, then install"
+
+msgid "Removes the old program files before installing. Settings and data are kept."
+msgstr "Removes the old program files before installing. Settings and data are kept."
+
+msgid "Uninstall"
+msgstr "Uninstall"
+
+msgid "Remove this application from your computer."
+msgstr "Remove this application from your computer."
+
+msgid "Downgrading is disabled for this installer."
+msgstr "Downgrading is disabled for this installer."
+
+msgid "{} has been uninstalled"
+msgstr "{} has been uninstalled"
+
+msgid "{} {} is ready"
+msgstr "{} {} is ready"
+
+msgid "Thanks for using {}."
+msgstr "Thanks for using {}."
+
+msgid "You can find it in the Start menu."
+msgstr "You can find it in the Start menu."
+
+msgid "Start {} now"
+msgstr "Start {} now"
+
+msgid "See the technical details and log for more information."
+msgstr "See the technical details and log for more information."
+
+msgid "Setup will remove:"
+msgstr "Setup will remove:"
+
+msgid "The program files and shortcuts"
+msgstr "The program files and shortcuts"
+
+msgid "Also delete settings, profiles and logs"
+msgstr "Also delete settings, profiles and logs"
+
+msgid "Deleted data cannot be recovered. Leave this unchecked to keep it for a later reinstall."
+msgstr "Deleted data cannot be recovered. Leave this unchecked to keep it for a later reinstall."
+
+msgid "Customize"
+msgstr "Customize"
+
+msgid "Back"
+msgstr "Back"
+
+msgid "Hide details"
+msgstr "Hide details"
+
+msgid "Show details"
+msgstr "Show details"
+
+msgid "Copy details"
+msgstr "Copy details"
+
+msgid "Cancel"
+msgstr "Cancel"
+
+msgid "Finish"
+msgstr "Finish"
+
+msgid "Close"
+msgstr "Close"
+
+msgid "Updating {}"
+msgstr "Updating {}"
+
+msgid "Stop running programs"
+msgstr "Stop running programs"
+
+msgid "Copy program files"
+msgstr "Copy program files"
+
+msgid "Register with Windows"
+msgstr "Register with Windows"
+
+msgid "Create shortcuts"
+msgstr "Create shortcuts"
+
+msgid "Remove program files"
+msgstr "Remove program files"
+
+msgid "Restore previous files"
+msgstr "Restore previous files"
+
+msgid "Install WebView2"
+msgstr "Install WebView2"
+
+msgid "The installation folder is not writable."
+msgstr "The installation folder is not writable."
+
+msgid "Setup was cancelled"
+msgstr "Setup was cancelled"
+
+msgid "Installation did not finish"
+msgstr "Installation did not finish"
+
+msgid "Uninstall did not finish"
+msgstr "Uninstall did not finish"
+
+msgid "Install"
+msgstr "Install"
+
+msgid "Update"
+msgstr "Update"
+
+msgid "Downgrade"
+msgstr "Downgrade"
+
+msgid "Reinstall"
+msgstr "Reinstall"
+
+msgid "Prepare setup"
+msgstr "Prepare setup"
+
+msgid "Prepare installation"
+msgstr "Prepare installation"
+
+msgid "Verify installed files"
+msgstr "Verify installed files"
+
+msgid "Complete installation"
+msgstr "Complete installation"
+
+msgid "Prepare uninstall"
+msgstr "Prepare uninstall"
+
+msgid "Complete uninstall"
+msgstr "Complete uninstall"
+
+msgid "Launch application"
+msgstr "Launch application"
+
+msgid "Copying {} ({} of {})"
+msgstr "Copying {} ({} of {})"
+
+msgid "Waiting for {}"
+msgstr "Waiting for {}"
+
+msgid "Process: {}"
+msgstr "Process: {}"
+
+msgid "Warning — {} / {}: {}"
+msgstr "Warning — {} / {}: {}"
+
+msgid "Ignored option: {}"
+msgstr "Ignored option: {}"
+
+msgid "Completed (exit code {})"
+msgstr "Completed (exit code {})"
+
+msgid "Could not perform this action: {}"
+msgstr "Could not perform this action: {}"
+
+msgid "View license"
+msgstr "View license"

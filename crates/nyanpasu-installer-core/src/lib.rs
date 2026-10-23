@@ -19,7 +19,9 @@ pub use session::{InstallerClient, Session, Snapshot, run_headless};
 #[cfg(windows)]
 pub mod windows;
 
-pub use events::{Answer, Detail, Prompt, StepKind};
+pub use detect::VersionRelation;
+pub use engine::Phase;
+pub use events::{Answer, Detail, Event, Prompt, StepKind};
 pub use model::{Choices, Maintenance, Scope};
 pub use session::{Failure, LogLine, PendingPrompt, PrimaryAction, Step, StepState, Update};
 pub use wizard::{Action, FailureKind, Screen};

@@ -100,6 +100,29 @@ fn registry_values_round_trip_and_removal_in_throwaway_hkcu_key() {
 }
 
 #[test]
+fn shell_links_accept_filesystem_normalized_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = WindowsFs::default()
+        .normalize(dir.path())
+        .unwrap()
+        .join("never-executed.exe");
+    let shortcut = Shortcut {
+        target: target.clone(),
+        arguments: String::new(),
+        app_user_model_id: "invalid.nyanpasu.normalized-path.test".into(),
+    };
+    let path = dir.path().join("Normalized.lnk");
+    WindowsShell::write_file(&path, &shortcut).unwrap();
+    let read = WindowsShell::read_file(&path).unwrap();
+    assert!(
+        WindowsFs::default()
+            .same_directory(&read.target, &target)
+            .unwrap()
+    );
+    assert_eq!(read.app_user_model_id, shortcut.app_user_model_id);
+}
+
+#[test]
 fn shell_link_target_arguments_and_aumid_round_trip_only_in_temp() {
     let dir = tempfile::tempdir().unwrap();
     let mut shell = WindowsShell::in_directory(dir.path().to_owned());
@@ -124,7 +147,10 @@ fn shell_link_target_arguments_and_aumid_round_trip_only_in_temp() {
                 "Adapter Test"
             )
             .unwrap(),
-        Some(shortcut)
+        Some(Shortcut {
+            target: WindowsFs::default().normalize(&shortcut.target).unwrap(),
+            ..shortcut
+        })
     );
     shell
         .write_shortcut(

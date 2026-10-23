@@ -1,24 +1,35 @@
-//! Renders every page with the software renderer, without an OS window.
-//!
-//! Set `NYANPASU_INSTALLER_PREVIEW_DIR` to also write the frames as PNG files.
-
-use std::{cell::Cell, path::Path, rc::Rc, time::Duration};
-
+//! Render real Snapshot values without creating an OS window. Preview PNGs are
+//! opt-in; all six locales and both schemes always exercise the 640×480 layout.
+use crate::{
+    language::Language,
+    render::{View, render},
+    ui::{InstallerWindow, Palette, UpdateWindow},
+};
+use nyanpasu_installer_core::{
+    Action, Choices, Detail, Event, Failure, FailureKind, LogLine, Maintenance, PendingPrompt,
+    Phase, PrimaryAction, Prompt, Scope, Screen, Snapshot, Step, StepKind, StepState,
+    VersionRelation, model::Product,
+};
 use slint::{
-    ComponentHandle, ModelRc, PhysicalSize, PlatformError, SharedString, VecModel,
+    ComponentHandle, PhysicalSize, PlatformError,
     language::ColorScheme,
     platform::{
         Platform, WindowAdapter, WindowEvent,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
     },
 };
-
-use crate::ui::{Existing, InstallerWindow, Page, Palette, Step, StepState, UpdateWindow};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::{AtomicI32, AtomicU64},
+    time::Duration,
+};
+use strum::IntoEnumIterator;
 
 struct HeadlessPlatform {
     clock: Rc<Cell<Duration>>,
 }
-
 impl Platform for HeadlessPlatform {
     fn duration_since_start(&self) -> Duration {
         self.clock.get()
@@ -27,219 +38,430 @@ impl Platform for HeadlessPlatform {
         Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
     }
 }
-
-const LANGUAGES: [&str; 6] = [
-    "English",
-    "日本語",
-    "한국어",
-    "Русский",
-    "简体中文",
-    "繁體中文",
-];
-
-/// Strings that come from the engine rather than from the UI translations.
-struct Sample {
-    locale: &'static str,
-    install_dir: &'static str,
-    space: &'static str,
-    steps: [&'static str; 4],
-    detail: &'static str,
-    processes: &'static str,
-    error: &'static str,
+fn sample() -> Snapshot {
+    Snapshot {
+        product: Product {
+            name: "Clash Nyanpasu".into(),
+            manufacturer: "Nyanpasu".into(),
+            identifier: "invalid.preview.only".into(),
+            version: "2.0.0".parse().unwrap(),
+            main_binary: "preview.exe".into(),
+        },
+        license_text: Some(
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../LICENSE"))
+                .unwrap(),
+        ),
+        revision: 1,
+        screen: Screen::Welcome,
+        primary_action: Some(PrimaryAction::Install),
+        choices: Choices {
+            scope: Scope::CurrentUser,
+            directory: r"C:\Users\Nyanpasu\AppData\Local\Clash Nyanpasu".into(),
+            maintenance: Maintenance::Overwrite,
+            desktop_shortcut: true,
+            remove_data: false,
+            launch_after: true,
+            language: "en".into(),
+        },
+        actions: vec![
+            Action::Next,
+            Action::Customize,
+            Action::QuickInstall,
+            Action::ShowLicense,
+            Action::SetLanguage,
+        ],
+        scopes: vec![Scope::CurrentUser, Scope::AllUsers],
+        maintenance_choices: vec![Maintenance::Overwrite, Maintenance::UninstallFirst],
+        location_locked: false,
+        directory_unwritable: false,
+        has_license: true,
+        existing_version: None,
+        relation: None,
+        steps: vec![],
+        progress: 0.,
+        detail: Detail::None,
+        pending_prompt: None,
+        failure: None,
+        log_lines: vec![],
+        log_path: r"C:\Temp\preview-installer.log".into(),
+        ready: true,
+        busy: false,
+        elevating: false,
+        can_cancel: false,
+        can_finish: false,
+        can_close: true,
+        exit_code: None,
+        should_close: false,
+    }
 }
-
-const EN: Sample = Sample {
-    locale: "",
-    install_dir: r"C:\Users\Nyanpasu\AppData\Local\Clash Nyanpasu",
-    space: "Needs 186 MB. 412 GB free on C:.",
-    steps: [
-        "Stop running programs",
-        "Copy program files",
-        "Register with Windows",
-        "Create shortcuts",
-    ],
-    detail: "Copying mihomo.exe (9 of 21)",
-    processes: "Clash Nyanpasu.exe\nmihomo.exe",
-    error: "Could not replace mihomo.exe: the file is in use by another process (os error 32).",
-};
-
-const ZH_CN: Sample = Sample {
-    locale: "zh_CN",
-    install_dir: r"C:\Users\Nyanpasu\AppData\Local\Clash Nyanpasu",
-    space: "需要 186 MB，C: 盘可用 412 GB。",
-    steps: [
-        "停止正在运行的程序",
-        "复制程序文件",
-        "写入系统设置",
-        "创建快捷方式",
-    ],
-    detail: "正在复制 mihomo.exe（9/21）",
-    processes: "Clash Nyanpasu.exe\nmihomo.exe",
-    error: "无法替换 mihomo.exe：另一个程序正在使用此文件。(os error 32)",
-};
-
-fn steps(sample: &Sample, active: usize) -> ModelRc<Step> {
-    let rows: Vec<Step> = sample
-        .steps
+fn cases() -> Vec<(String, Snapshot)> {
+    let mut cases = vec![];
+    for screen in Screen::iter() {
+        let mut s = sample();
+        s.screen = screen;
+        s.actions = match screen {
+            Screen::Welcome => s.actions,
+            Screen::Options => vec![
+                Action::Next,
+                Action::Back,
+                Action::SelectScope,
+                Action::SetInstallDir,
+                Action::ShowLicense,
+                Action::SetDesktopShortcut,
+            ],
+            Screen::Maintenance => vec![Action::Next, Action::Back, Action::ChooseMaintenance],
+            Screen::License => vec![Action::Back],
+            Screen::Uninstall => vec![Action::Next, Action::SetRemoveData],
+            Screen::Finished => vec![Action::SetLaunchAfter],
+            _ => vec![],
+        };
+        if screen == Screen::Maintenance {
+            s.existing_version = Some("1.6.1".parse().unwrap());
+            s.relation = Some(VersionRelation::Upgrade);
+            s.primary_action = Some(PrimaryAction::Upgrade);
+        }
+        if matches!(screen, Screen::Progress | Screen::PassiveProgress) {
+            s.busy = true;
+            s.can_close = false;
+            s.can_cancel = true;
+            s.progress = 0.42;
+            s.steps = vec![
+                Step {
+                    kind: StepKind::StopApps,
+                    state: StepState::Complete,
+                },
+                Step {
+                    kind: StepKind::CopyFiles,
+                    state: StepState::Running,
+                },
+                Step {
+                    kind: StepKind::Register,
+                    state: StepState::Pending,
+                },
+                Step {
+                    kind: StepKind::Shortcuts,
+                    state: StepState::Pending,
+                },
+            ];
+            s.detail = Detail::Copying {
+                file: "example-core.exe".into(),
+                index: 9,
+                total: 21,
+            };
+            s.existing_version = Some("1.6.1".parse().unwrap());
+            s.log_lines = Phase::iter()
+                .map(|p| LogLine::Event(Event::Phase(p)))
+                .collect();
+            s.log_lines.extend([
+                LogLine::Event(Event::Progress {
+                    step: StepKind::CopyFiles,
+                    done: 9,
+                    total: 21,
+                    detail: s.detail.clone(),
+                }),
+                LogLine::Event(Event::Warning {
+                    phase: Phase::StopApp,
+                    plugin: "TestPlugin",
+                    technical: "sample diagnostic".into(),
+                }),
+                LogLine::Event(Event::UnknownOption("/TEST".into())),
+                LogLine::Completed { exit_code: 0 },
+            ]);
+        }
+        if screen == Screen::Finished {
+            s.can_finish = true;
+            s.exit_code = Some(0);
+            s.primary_action = Some(PrimaryAction::Finish);
+        }
+        if screen == Screen::Failed {
+            s.failure = Some(Failure {
+                kind: FailureKind::Installation,
+                technical: "Could not replace example-core.exe: the file is in use (os error 32)."
+                    .into(),
+            });
+        }
+        if screen == Screen::Uninstall {
+            s.choices.maintenance = Maintenance::Uninstall;
+            s.primary_action = Some(PrimaryAction::Uninstall);
+            s.existing_version = Some("2.0.0".parse().unwrap());
+        }
+        cases.push((format!("{screen:?}").to_lowercase(), s));
+    }
+    let option = cases
         .iter()
-        .enumerate()
-        .map(|(index, label)| Step {
-            label: (*label).into(),
-            state: match index.cmp(&active) {
-                std::cmp::Ordering::Less => StepState::Done,
-                std::cmp::Ordering::Equal => StepState::Active,
-                std::cmp::Ordering::Greater => StepState::Pending,
+        .find(|(_, s)| s.screen == Screen::Options)
+        .unwrap()
+        .1
+        .clone();
+    let mut all = option.clone();
+    all.choices.scope = Scope::AllUsers;
+    all.choices.directory = r"C:\Program Files\Clash Nyanpasu".into();
+    cases.push(("options-all-users".into(), all));
+    let mut locked = option.clone();
+    locked.location_locked = true;
+    locked.scopes = vec![Scope::CurrentUser];
+    locked
+        .actions
+        .retain(|a| !matches!(a, Action::SelectScope | Action::SetInstallDir));
+    cases.push(("options-locked".into(), locked));
+    let mut unwritable = option;
+    unwritable.directory_unwritable = true;
+    cases.push(("options-unwritable".into(), unwritable));
+    let maintenance = cases
+        .iter()
+        .find(|(_, s)| s.screen == Screen::Maintenance)
+        .unwrap()
+        .1
+        .clone();
+    let mut same = maintenance.clone();
+    same.relation = Some(VersionRelation::Same);
+    same.existing_version = Some("2.0.0".parse().unwrap());
+    same.maintenance_choices.push(Maintenance::Uninstall);
+    same.choices.maintenance = Maintenance::Uninstall;
+    same.primary_action = Some(PrimaryAction::Uninstall);
+    cases.push(("maintenance-same-uninstall".into(), same));
+    let mut newer = maintenance;
+    newer.relation = Some(VersionRelation::Downgrade);
+    newer.existing_version = Some("2.1.0".parse().unwrap());
+    newer.primary_action = Some(PrimaryAction::Downgrade);
+    cases.push(("maintenance-newer".into(), newer.clone()));
+    newer.actions.retain(|a| *a != Action::Next);
+    cases.push(("maintenance-downgrade-denied".into(), newer));
+    let progress = cases
+        .iter()
+        .find(|(_, s)| s.screen == Screen::Progress)
+        .unwrap()
+        .1
+        .clone();
+    let mut prompt = progress.clone();
+    prompt.pending_prompt = Some(PendingPrompt {
+        id: 4,
+        prompt: Prompt::ProcessesRunning {
+            names: vec!["Example Test.exe".into(), "example-core.exe".into()],
+        },
+    });
+    cases.push(("progress-prompt".into(), prompt));
+    cases.push(("progress-log".into(), progress.clone()));
+    let mut waiting = progress.clone();
+    waiting.detail = Detail::WaitingForApp {
+        name: "Example Test.exe".into(),
+    };
+    cases.push(("progress-waiting".into(), waiting));
+    let mut extra = progress;
+    extra.steps = vec![
+        Step {
+            kind: StepKind::WebView2,
+            state: StepState::Complete,
+        },
+        Step {
+            kind: StepKind::RemoveFiles,
+            state: StepState::Failed,
+        },
+        Step {
+            kind: StepKind::Rollback,
+            state: StepState::Running,
+        },
+    ];
+    cases.push(("progress-rollback".into(), extra));
+    let mut done = cases
+        .iter()
+        .find(|(_, s)| s.screen == Screen::Finished)
+        .unwrap()
+        .1
+        .clone();
+    done.choices.maintenance = Maintenance::Uninstall;
+    done.actions.clear();
+    cases.push(("finished-uninstall".into(), done));
+    for kind in [
+        FailureKind::DowngradeDenied,
+        FailureKind::DirectoryUnwritable,
+        FailureKind::Cancelled,
+        FailureKind::Installation,
+        FailureKind::Uninstallation,
+    ] {
+        let mut s = sample();
+        s.screen = Screen::Failed;
+        s.actions.clear();
+        s.failure = Some(Failure {
+            kind,
+            technical: "Example technical detail\n".repeat(20),
+        });
+        s.log_lines.push(LogLine::Failure {
+            kind,
+            technical: "sample".into(),
+        });
+        cases.push((format!("failed-{kind:?}").to_lowercase(), s));
+    }
+    for screen in [Screen::Finished, Screen::Failed] {
+        let mut s = cases
+            .iter()
+            .find(|(_, s)| s.screen == screen)
+            .unwrap()
+            .1
+            .clone();
+        s.log_lines = vec![
+            LogLine::Event(Event::Phase(Phase::AfterFiles)),
+            LogLine::Completed {
+                exit_code: s.exit_code.unwrap_or(1),
             },
-        })
-        .collect();
-    ModelRc::new(VecModel::from(rows))
+        ];
+        cases.push((format!("{screen:?}-log").to_lowercase(), s));
+    }
+    let mut passive = cases
+        .iter()
+        .find(|(_, s)| s.screen == Screen::PassiveProgress)
+        .unwrap()
+        .1
+        .clone();
+    passive.existing_version = None;
+    cases.push(("passive-install".into(), passive.clone()));
+    passive.choices.maintenance = Maintenance::Uninstall;
+    cases.push(("passive-uninstall".into(), passive));
+    cases
 }
-
-fn fill(window: &InstallerWindow, sample: &Sample) {
-    let languages: Vec<SharedString> = LANGUAGES.iter().map(|&name| name.into()).collect();
-    window.set_languages(ModelRc::new(VecModel::from(languages)));
-    window.set_language(if sample.locale.is_empty() { 0 } else { 4 });
-    window.set_version("2.0.0".into());
-    window.set_arch("x64".into());
-    window.set_installed_version("1.6.1".into());
-    window.set_install_dir(sample.install_dir.into());
-    window.set_space_text(sample.space.into());
-    window.set_progress(0.42);
-    window.set_progress_detail(sample.detail.into());
-    window.set_steps(steps(sample, 1));
-    window.set_log_text(
-        "[12:01:03] Stopping core through nyanpasu-service\n[12:01:03] Waiting for Clash Nyanpasu.exe (pid 8124) to exit\n[12:01:04] Staging 21 files\n[12:01:04] Copying Clash Nyanpasu.exe\n[12:01:05] Copying clash-rs.exe\n[12:01:05] Copying mihomo.exe\n"
-            .into(),
-    );
-    window.set_prompt_processes(sample.processes.into());
-    window.set_error_text(sample.error.into());
-    let license =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../LICENSE"))
-            .unwrap();
-    window.set_license_text(license.into());
-}
-
-fn save(dir: Option<&Path>, name: &str, window: &slint::Window, clock: &Cell<Duration>) {
-    // Let Fluent's transitions settle so the frame shows the final state.
+fn save(
+    dir: Option<&Path>,
+    name: &str,
+    window: &slint::Window,
+    clock: &Cell<Duration>,
+    expected: (u32, u32),
+) {
     window.take_snapshot().unwrap();
     clock.set(clock.get() + Duration::from_secs(1));
     slint::platform::update_timers_and_animations();
     let pixels = window.take_snapshot().unwrap();
-    let Some(dir) = dir else { return };
-    let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
-    let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .unwrap()
-        .write_image_data(pixels.as_bytes())
-        .unwrap();
+    assert_eq!(
+        (pixels.width(), pixels.height()),
+        expected,
+        "layout expanded: {name}"
+    );
+    if let Some(dir) = dir {
+        let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(pixels.as_bytes())
+            .unwrap();
+    }
 }
-
-/// One test: Slint's platform is per process and components stay on their thread.
 #[test]
-fn pages_render_in_both_schemes_and_languages() {
+fn snapshots_render_in_every_locale_and_scheme() {
     let clock = Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(HeadlessPlatform {
         clock: clock.clone(),
     }))
     .unwrap();
-    let preview = std::env::var_os("NYANPASU_INSTALLER_PREVIEW_DIR").map(std::path::PathBuf::from);
+    let preview = std::env::var_os("NYANPASU_INSTALLER_PREVIEW_DIR").map(PathBuf::from);
     if let Some(dir) = &preview {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let dir = preview.as_deref();
-
-    for sample in [&EN, &ZH_CN] {
+    let cases = cases();
+    for language in Language::iter() {
         for dark in [false, true] {
             let scheme = if dark {
                 ColorScheme::Dark
             } else {
                 ColorScheme::Light
             };
-            let prefix = format!(
-                "{}-{}",
-                if sample.locale.is_empty() {
-                    "en"
+            for (name, source) in &cases {
+                let mut s = source.clone();
+                s.choices.language = language.locale().into();
+                let view = if s.screen == Screen::PassiveProgress {
+                    let w = UpdateWindow::new().unwrap();
+                    w.global::<Palette>().set_color_scheme(scheme);
+                    View::Update(w)
                 } else {
-                    sample.locale
-                },
-                if dark { "dark" } else { "light" }
-            );
-
-            let window = InstallerWindow::new().unwrap();
-            slint::select_bundled_translation(sample.locale).unwrap();
-            window.global::<Palette>().set_color_scheme(scheme);
-            fill(&window, sample);
-            window
-                .window()
-                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
-            window.window().set_size(PhysicalSize::new(640, 480));
-
-            let pages = [
-                ("1-welcome", Page::Welcome),
-                ("2-options", Page::Options),
-                ("3-maintenance", Page::Maintenance),
-                ("4-license", Page::License),
-                ("5-progress", Page::Progress),
-                ("7-finished", Page::Finished),
-                ("8-failed", Page::Failed),
-                ("9-uninstall", Page::Uninstall),
-            ];
-            for (name, page) in pages {
-                window.set_page(page);
-                save(dir, &format!("{prefix}-{name}"), window.window(), &clock);
+                    let w = InstallerWindow::new().unwrap();
+                    w.global::<Palette>().set_color_scheme(scheme);
+                    w.set_show_log(name.ends_with("-log"));
+                    View::Installer(w)
+                };
+                slint::select_bundled_translation(language.locale()).unwrap();
+                render(&view, &s);
+                let size = if s.screen == Screen::PassiveProgress {
+                    (440, 150)
+                } else {
+                    (640, 480)
+                };
+                view.window()
+                    .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+                view.window().set_size(PhysicalSize::new(size.0, size.1));
+                save(
+                    preview.as_deref(),
+                    &format!(
+                        "{}-{}-{name}",
+                        language.locale(),
+                        if dark { "dark" } else { "light" }
+                    ),
+                    view.window(),
+                    &clock,
+                    size,
+                );
+                if let View::Installer(w) = &view {
+                    if s.location_locked {
+                        assert!(!w.get_can_scope());
+                        assert!(!w.get_can_directory());
+                    }
+                    if s.directory_unwritable {
+                        assert!(w.get_scope_machine());
+                        assert!(w.get_can_scope());
+                    }
+                }
             }
-
-            window.set_page(Page::Options);
-            window.set_per_machine(true);
-            save(
-                dir,
-                &format!("{prefix}-2-options-all-users"),
-                window.window(),
-                &clock,
-            );
-
-            window.set_page(Page::Maintenance);
-            window.set_existing(Existing::Newer);
-            window.set_installed_version("2.1.0".into());
-            save(
-                dir,
-                &format!("{prefix}-3-maintenance-downgrade"),
-                window.window(),
-                &clock,
-            );
-
-            window.set_page(Page::Progress);
-            window.set_prompt_visible(true);
-            save(
-                dir,
-                &format!("{prefix}-6-progress-prompt"),
-                window.window(),
-                &clock,
-            );
-            window.set_prompt_visible(false);
-            window.set_show_log(true);
-            save(
-                dir,
-                &format!("{prefix}-6-progress-log"),
-                window.window(),
-                &clock,
-            );
-
-            let update = UpdateWindow::new().unwrap();
-            update.global::<Palette>().set_color_scheme(scheme);
-            update.set_from_version("1.6.1".into());
-            update.set_to_version("2.0.0".into());
-            update.set_progress(0.42);
-            update.set_progress_detail(sample.detail.into());
-            update
-                .window()
-                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
-            update.window().set_size(PhysicalSize::new(440, 150));
-            save(dir, &format!("{prefix}-0-update"), update.window(), &clock);
         }
     }
-    slint::select_bundled_translation("").unwrap();
+    // An older update cannot undo a newer screen, even beyond f32's integer precision.
+    let w = InstallerWindow::new().unwrap();
+    let mut s = sample();
+    s.revision = (1u64 << 54) + 1;
+    render(&View::Installer(w.clone_strong()), &s);
+    let revision = AtomicU64::new(s.revision);
+    s.revision -= 1;
+    s.screen = Screen::Failed;
+    crate::apply_update(
+        View::Installer(w.clone_strong()),
+        s,
+        &revision,
+        &AtomicI32::new(0),
+    );
+    assert_eq!(w.get_page(), crate::ui::Page::Welcome);
+}
+
+#[test]
+fn every_translation_has_all_messages_and_format_arguments() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = std::fs::read_to_string(root.join("ui/installer.slint")).unwrap();
+    let keys: std::collections::BTreeSet<_> = source
+        .split("@tr(\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    for language in Language::iter() {
+        let po = std::fs::read_to_string(root.join(format!(
+            "translations/{}/LC_MESSAGES/nyanpasu-installer-slint.po",
+            language.locale()
+        )))
+        .unwrap();
+        let po = po.replace("\r\n", "\n");
+        for key in &keys {
+            let prefix = format!("msgid \"{key}\"\nmsgstr \"");
+            let value = po
+                .split_once(&prefix)
+                .unwrap_or_else(|| panic!("{} missing {key}", language.locale()))
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            assert!(!value.is_empty());
+            assert_eq!(
+                key.matches("{}").count(),
+                value.matches("{}").count(),
+                "{}: {key}",
+                language.locale()
+            );
+        }
+    }
 }

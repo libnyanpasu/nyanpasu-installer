@@ -2055,7 +2055,12 @@ mod sessions {
             let h = Harness::spawn(world, plan, Engine::new(vec![]), false);
             h.start();
             if scope == Scope::AllUsers {
+                let elevating = h.until(|s| s.elevating);
+                assert!(elevating.busy);
+                assert!(!elevating.can_close);
+                assert!(!elevating.can_cancel);
                 let done = h.until(|s| s.exit_code.is_some());
+                assert!(!done.elevating);
                 assert_eq!(done.exit_code, Some(17));
                 assert!(done.should_close);
                 let command = h.elevation.lock().unwrap()[0].clone();

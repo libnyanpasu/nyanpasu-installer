@@ -1,0 +1,268 @@
+msgid ""
+msgstr ""
+"Language: ja\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Some programs are still running"
+msgstr "一部のプログラムが実行中です"
+
+msgid "Setup needs to close these programs to continue."
+msgstr "続行するには、これらのプログラムを終了する必要があります。"
+
+msgid "Cancel setup"
+msgstr "セットアップを中止"
+
+msgid "Close and continue"
+msgstr "終了して続行"
+
+msgid "{} Setup"
+msgstr "{} セットアップ"
+
+msgid "Installation options"
+msgstr "インストール設定"
+
+msgid "{} {} is installed"
+msgstr "{} {} がインストールされています"
+
+msgid "Choose how to install version {}"
+msgstr "バージョン {} のインストール方法を選択"
+
+msgid "License"
+msgstr "ライセンス"
+
+msgid "Uninstalling {}"
+msgstr "{} をアンインストール中"
+
+msgid "Installing {} {}"
+msgstr "{} {} をインストール中"
+
+msgid "Please wait while setup finishes."
+msgstr "完了するまでお待ちください。"
+
+msgid "Uninstall {} {}"
+msgstr "{} {} をアンインストール"
+
+msgid "Install {}"
+msgstr "{} をインストール"
+
+msgid "Version {}"
+msgstr "バージョン {}"
+
+msgid "Install location: {}"
+msgstr "インストール先: {}"
+
+msgid "By installing, you agree to the GNU GPL v3.0 license"
+msgstr "インストールすると GNU GPL v3.0 ライセンスに同意したものとみなされます"
+
+msgid "GNU GPL v3.0 license"
+msgstr "GNU GPL v3.0 ライセンス"
+
+msgid "Install for"
+msgstr "インストール対象"
+
+msgid "Only me"
+msgstr "自分のみ"
+
+msgid "No administrator rights needed. Recommended."
+msgstr "管理者権限は不要です。推奨。"
+
+msgid "All users"
+msgstr "すべてのユーザー"
+
+msgid "Installs to Program Files. Requires administrator rights."
+msgstr "Program Files にインストールします。管理者権限が必要です。"
+
+msgid "Location"
+msgstr "インストール先"
+
+msgid "Browse…"
+msgstr "参照…"
+
+msgid "The existing installation location is locked."
+msgstr "既存のインストール先は変更できません。"
+
+msgid "This folder is not writable. Choose another folder or switch to All users."
+msgstr "このフォルダーには書き込めません。別の場所を選ぶか「すべてのユーザー」に切り替えてください。"
+
+msgid "Create a desktop shortcut"
+msgstr "デスクトップにショートカットを作成"
+
+msgid "The installed version is newer than this one. Downgrading may not read settings written by the newer version."
+msgstr "より新しいバージョンがインストールされています。旧版では新しい設定を読み込めない場合があります。"
+
+msgid "Update to {}"
+msgstr "{} に更新"
+
+msgid "Reinstall {}"
+msgstr "{} を再インストール"
+
+msgid "Install {} over the newer version"
+msgstr "新しいバージョンに {} を上書き"
+
+msgid "Keeps your settings and data and replaces the program files."
+msgstr "設定とデータを保持し、プログラムファイルを置き換えます。"
+
+msgid "Uninstall first, then install"
+msgstr "アンインストールしてからインストール"
+
+msgid "Removes the old program files before installing. Settings and data are kept."
+msgstr "古いプログラムを削除してからインストールします。設定とデータは保持します。"
+
+msgid "Uninstall"
+msgstr "アンインストール"
+
+msgid "Remove this application from your computer."
+msgstr "このコンピューターからアプリを削除します。"
+
+msgid "Downgrading is disabled for this installer."
+msgstr "このインストーラーではダウングレードできません。"
+
+msgid "{} has been uninstalled"
+msgstr "{} をアンインストールしました"
+
+msgid "{} {} is ready"
+msgstr "{} {} の準備ができました"
+
+msgid "Thanks for using {}."
+msgstr "{} をご利用いただきありがとうございます。"
+
+msgid "You can find it in the Start menu."
+msgstr "スタートメニューから起動できます。"
+
+msgid "Start {} now"
+msgstr "今すぐ {} を起動"
+
+msgid "See the technical details and log for more information."
+msgstr "詳しくは技術情報とログをご確認ください。"
+
+msgid "Setup will remove:"
+msgstr "削除する項目:"
+
+msgid "The program files and shortcuts"
+msgstr "プログラムファイルとショートカット"
+
+msgid "Also delete settings, profiles and logs"
+msgstr "設定、プロファイル、ログも削除"
+
+msgid "Deleted data cannot be recovered. Leave this unchecked to keep it for a later reinstall."
+msgstr "削除したデータは復元できません。再インストール時に使用する場合はチェックしないでください。"
+
+msgid "Customize"
+msgstr "カスタマイズ"
+
+msgid "Back"
+msgstr "戻る"
+
+msgid "Hide details"
+msgstr "詳細を隠す"
+
+msgid "Show details"
+msgstr "詳細を表示"
+
+msgid "Copy details"
+msgstr "詳細をコピー"
+
+msgid "Cancel"
+msgstr "キャンセル"
+
+msgid "Finish"
+msgstr "完了"
+
+msgid "Close"
+msgstr "閉じる"
+
+msgid "Updating {}"
+msgstr "{} を更新中"
+
+msgid "Stop running programs"
+msgstr "実行中のプログラムを停止"
+
+msgid "Copy program files"
+msgstr "プログラムファイルをコピー"
+
+msgid "Register with Windows"
+msgstr "Windows に登録"
+
+msgid "Create shortcuts"
+msgstr "ショートカットを作成"
+
+msgid "Remove program files"
+msgstr "プログラムファイルを削除"
+
+msgid "Restore previous files"
+msgstr "以前のファイルを復元"
+
+msgid "Install WebView2"
+msgstr "WebView2 をインストール"
+
+msgid "The installation folder is not writable."
+msgstr "インストール先に書き込めません。"
+
+msgid "Setup was cancelled"
+msgstr "セットアップを中止しました"
+
+msgid "Installation did not finish"
+msgstr "インストールが完了しませんでした"
+
+msgid "Uninstall did not finish"
+msgstr "アンインストールが完了しませんでした"
+
+msgid "Install"
+msgstr "インストール"
+
+msgid "Update"
+msgstr "更新"
+
+msgid "Downgrade"
+msgstr "ダウングレード"
+
+msgid "Reinstall"
+msgstr "再インストール"
+
+msgid "Prepare setup"
+msgstr "セットアップを準備"
+
+msgid "Prepare installation"
+msgstr "インストールを準備"
+
+msgid "Verify installed files"
+msgstr "インストール済みファイルを検証"
+
+msgid "Complete installation"
+msgstr "インストールを完了"
+
+msgid "Prepare uninstall"
+msgstr "アンインストールを準備"
+
+msgid "Complete uninstall"
+msgstr "アンインストールを完了"
+
+msgid "Launch application"
+msgstr "アプリを起動"
+
+msgid "Copying {} ({} of {})"
+msgstr "{} をコピー中（{} / {}）"
+
+msgid "Waiting for {}"
+msgstr "{} を待機中"
+
+msgid "Process: {}"
+msgstr "プロセス: {}"
+
+msgid "Warning — {} / {}: {}"
+msgstr "警告 — {} / {}: {}"
+
+msgid "Ignored option: {}"
+msgstr "無視したオプション: {}"
+
+msgid "Completed (exit code {})"
+msgstr "完了（終了コード {}）"
+
+msgid "Could not perform this action: {}"
+msgstr "操作を実行できませんでした: {}"
+
+msgid "View license"
+msgstr "ライセンスを表示"

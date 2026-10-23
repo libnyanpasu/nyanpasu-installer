@@ -1,0 +1,268 @@
+msgid ""
+msgstr ""
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+msgid "Some programs are still running"
+msgstr "Некоторые программы ещё работают"
+
+msgid "Setup needs to close these programs to continue."
+msgstr "Для продолжения необходимо закрыть эти программы."
+
+msgid "Cancel setup"
+msgstr "Отменить установку"
+
+msgid "Close and continue"
+msgstr "Закрыть и продолжить"
+
+msgid "{} Setup"
+msgstr "Установка {}"
+
+msgid "Installation options"
+msgstr "Параметры установки"
+
+msgid "{} {} is installed"
+msgstr "Установлена {} {}"
+
+msgid "Choose how to install version {}"
+msgstr "Способ установки версии {}"
+
+msgid "License"
+msgstr "Лицензия"
+
+msgid "Uninstalling {}"
+msgstr "Удаление {}"
+
+msgid "Installing {} {}"
+msgstr "Установка {} {}"
+
+msgid "Please wait while setup finishes."
+msgstr "Дождитесь завершения установки."
+
+msgid "Uninstall {} {}"
+msgstr "Удаление {} {}"
+
+msgid "Install {}"
+msgstr "Установка {}"
+
+msgid "Version {}"
+msgstr "Версия {}"
+
+msgid "Install location: {}"
+msgstr "Папка установки: {}"
+
+msgid "By installing, you agree to the GNU GPL v3.0 license"
+msgstr "Устанавливая программу, вы принимаете лицензию GNU GPL v3.0"
+
+msgid "GNU GPL v3.0 license"
+msgstr "Лицензия GNU GPL v3.0"
+
+msgid "Install for"
+msgstr "Установить для"
+
+msgid "Only me"
+msgstr "Только для меня"
+
+msgid "No administrator rights needed. Recommended."
+msgstr "Без прав администратора. Рекомендуется."
+
+msgid "All users"
+msgstr "Для всех"
+
+msgid "Installs to Program Files. Requires administrator rights."
+msgstr "В Program Files. Нужны права администратора."
+
+msgid "Location"
+msgstr "Расположение"
+
+msgid "Browse…"
+msgstr "Обзор…"
+
+msgid "The existing installation location is locked."
+msgstr "Папку существующей установки нельзя изменить."
+
+msgid "This folder is not writable. Choose another folder or switch to All users."
+msgstr "Нет доступа к записи. Выберите другую папку или «Для всех»."
+
+msgid "Create a desktop shortcut"
+msgstr "Ярлык на рабочем столе"
+
+msgid "The installed version is newer than this one. Downgrading may not read settings written by the newer version."
+msgstr "Установлена более новая версия. Старая версия может не прочитать её настройки."
+
+msgid "Update to {}"
+msgstr "Обновить до {}"
+
+msgid "Reinstall {}"
+msgstr "Переустановить {}"
+
+msgid "Install {} over the newer version"
+msgstr "Заменить новую версию на {}"
+
+msgid "Keeps your settings and data and replaces the program files."
+msgstr "Сохранить настройки и данные, заменить файлы программы."
+
+msgid "Uninstall first, then install"
+msgstr "Удалить перед установкой"
+
+msgid "Removes the old program files before installing. Settings and data are kept."
+msgstr "Удалить старые файлы перед установкой. Настройки и данные сохранятся."
+
+msgid "Uninstall"
+msgstr "Удалить"
+
+msgid "Remove this application from your computer."
+msgstr "Удалить приложение с компьютера."
+
+msgid "Downgrading is disabled for this installer."
+msgstr "Установка старой версии запрещена."
+
+msgid "{} has been uninstalled"
+msgstr "Приложение {} удалено"
+
+msgid "{} {} is ready"
+msgstr "{} {} готово к работе"
+
+msgid "Thanks for using {}."
+msgstr "Спасибо за использование {}."
+
+msgid "You can find it in the Start menu."
+msgstr "Приложение доступно в меню «Пуск»."
+
+msgid "Start {} now"
+msgstr "Запустить {}"
+
+msgid "See the technical details and log for more information."
+msgstr "Подробности приведены в технических сведениях и журнале."
+
+msgid "Setup will remove:"
+msgstr "Будут удалены:"
+
+msgid "The program files and shortcuts"
+msgstr "Файлы программы и ярлыки"
+
+msgid "Also delete settings, profiles and logs"
+msgstr "Также удалить настройки, профили и журналы"
+
+msgid "Deleted data cannot be recovered. Leave this unchecked to keep it for a later reinstall."
+msgstr "Удалённые данные не восстановить. Не отмечайте, чтобы сохранить их для переустановки."
+
+msgid "Customize"
+msgstr "Настроить"
+
+msgid "Back"
+msgstr "Назад"
+
+msgid "Hide details"
+msgstr "Скрыть подробности"
+
+msgid "Show details"
+msgstr "Подробности"
+
+msgid "Copy details"
+msgstr "Копировать"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Finish"
+msgstr "Готово"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Updating {}"
+msgstr "Обновление {}"
+
+msgid "Stop running programs"
+msgstr "Остановка программ"
+
+msgid "Copy program files"
+msgstr "Копирование файлов"
+
+msgid "Register with Windows"
+msgstr "Регистрация в Windows"
+
+msgid "Create shortcuts"
+msgstr "Создание ярлыков"
+
+msgid "Remove program files"
+msgstr "Удаление файлов"
+
+msgid "Restore previous files"
+msgstr "Восстановление файлов"
+
+msgid "Install WebView2"
+msgstr "Установка WebView2"
+
+msgid "The installation folder is not writable."
+msgstr "Нет доступа к записи в папку установки."
+
+msgid "Setup was cancelled"
+msgstr "Установка отменена"
+
+msgid "Installation did not finish"
+msgstr "Установка не завершена"
+
+msgid "Uninstall did not finish"
+msgstr "Удаление не завершено"
+
+msgid "Install"
+msgstr "Установить"
+
+msgid "Update"
+msgstr "Обновить"
+
+msgid "Downgrade"
+msgstr "Понизить версию"
+
+msgid "Reinstall"
+msgstr "Переустановить"
+
+msgid "Prepare setup"
+msgstr "Подготовка программы установки"
+
+msgid "Prepare installation"
+msgstr "Подготовка установки"
+
+msgid "Verify installed files"
+msgstr "Проверка установленных файлов"
+
+msgid "Complete installation"
+msgstr "Завершение установки"
+
+msgid "Prepare uninstall"
+msgstr "Подготовка удаления"
+
+msgid "Complete uninstall"
+msgstr "Завершение удаления"
+
+msgid "Launch application"
+msgstr "Запуск приложения"
+
+msgid "Copying {} ({} of {})"
+msgstr "Копирование {} ({} из {})"
+
+msgid "Waiting for {}"
+msgstr "Ожидание {}"
+
+msgid "Process: {}"
+msgstr "Процесс: {}"
+
+msgid "Warning — {} / {}: {}"
+msgstr "Предупреждение — {} / {}: {}"
+
+msgid "Ignored option: {}"
+msgstr "Параметр пропущен: {}"
+
+msgid "Completed (exit code {})"
+msgstr "Завершено (код {})"
+
+msgid "Could not perform this action: {}"
+msgstr "Не удалось выполнить действие: {}"
+
+msgid "View license"
+msgstr "Просмотреть лицензию"

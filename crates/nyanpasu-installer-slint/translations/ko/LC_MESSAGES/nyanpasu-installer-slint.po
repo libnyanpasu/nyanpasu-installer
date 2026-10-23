@@ -1,0 +1,268 @@
+msgid ""
+msgstr ""
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Some programs are still running"
+msgstr "일부 프로그램이 실행 중입니다"
+
+msgid "Setup needs to close these programs to continue."
+msgstr "계속하려면 이 프로그램을 종료해야 합니다."
+
+msgid "Cancel setup"
+msgstr "설치 취소"
+
+msgid "Close and continue"
+msgstr "종료 후 계속"
+
+msgid "{} Setup"
+msgstr "{} 설치"
+
+msgid "Installation options"
+msgstr "설치 옵션"
+
+msgid "{} {} is installed"
+msgstr "{} {}이(가) 설치되어 있습니다"
+
+msgid "Choose how to install version {}"
+msgstr "버전 {}의 설치 방법 선택"
+
+msgid "License"
+msgstr "라이선스"
+
+msgid "Uninstalling {}"
+msgstr "{} 제거 중"
+
+msgid "Installing {} {}"
+msgstr "{} {} 설치 중"
+
+msgid "Please wait while setup finishes."
+msgstr "설치가 완료될 때까지 기다려 주세요."
+
+msgid "Uninstall {} {}"
+msgstr "{} {} 제거"
+
+msgid "Install {}"
+msgstr "{} 설치"
+
+msgid "Version {}"
+msgstr "버전 {}"
+
+msgid "Install location: {}"
+msgstr "설치 위치: {}"
+
+msgid "By installing, you agree to the GNU GPL v3.0 license"
+msgstr "설치하면 GNU GPL v3.0 라이선스에 동의하게 됩니다"
+
+msgid "GNU GPL v3.0 license"
+msgstr "GNU GPL v3.0 라이선스"
+
+msgid "Install for"
+msgstr "설치 대상"
+
+msgid "Only me"
+msgstr "현재 사용자"
+
+msgid "No administrator rights needed. Recommended."
+msgstr "관리자 권한이 필요하지 않습니다. 권장."
+
+msgid "All users"
+msgstr "모든 사용자"
+
+msgid "Installs to Program Files. Requires administrator rights."
+msgstr "Program Files에 설치합니다. 관리자 권한이 필요합니다."
+
+msgid "Location"
+msgstr "위치"
+
+msgid "Browse…"
+msgstr "찾아보기…"
+
+msgid "The existing installation location is locked."
+msgstr "기존 설치 위치는 변경할 수 없습니다."
+
+msgid "This folder is not writable. Choose another folder or switch to All users."
+msgstr "이 폴더에 쓸 수 없습니다. 다른 폴더를 선택하거나 모든 사용자로 전환하세요."
+
+msgid "Create a desktop shortcut"
+msgstr "바탕 화면 바로 가기 만들기"
+
+msgid "The installed version is newer than this one. Downgrading may not read settings written by the newer version."
+msgstr "더 최신 버전이 설치되어 있습니다. 이전 버전은 새 버전의 설정을 읽지 못할 수 있습니다."
+
+msgid "Update to {}"
+msgstr "{}(으)로 업데이트"
+
+msgid "Reinstall {}"
+msgstr "{} 다시 설치"
+
+msgid "Install {} over the newer version"
+msgstr "새 버전 위에 {} 설치"
+
+msgid "Keeps your settings and data and replaces the program files."
+msgstr "설정과 데이터를 유지하고 프로그램 파일을 교체합니다."
+
+msgid "Uninstall first, then install"
+msgstr "제거 후 설치"
+
+msgid "Removes the old program files before installing. Settings and data are kept."
+msgstr "이전 프로그램 파일을 제거한 후 설치합니다. 설정과 데이터는 유지됩니다."
+
+msgid "Uninstall"
+msgstr "제거"
+
+msgid "Remove this application from your computer."
+msgstr "이 컴퓨터에서 앱을 제거합니다."
+
+msgid "Downgrading is disabled for this installer."
+msgstr "이 설치 프로그램은 다운그레이드를 허용하지 않습니다."
+
+msgid "{} has been uninstalled"
+msgstr "{}이(가) 제거되었습니다"
+
+msgid "{} {} is ready"
+msgstr "{} {} 설치 완료"
+
+msgid "Thanks for using {}."
+msgstr "{}을(를) 이용해 주셔서 감사합니다."
+
+msgid "You can find it in the Start menu."
+msgstr "시작 메뉴에서 찾을 수 있습니다."
+
+msgid "Start {} now"
+msgstr "지금 {} 실행"
+
+msgid "See the technical details and log for more information."
+msgstr "자세한 내용은 기술 정보와 로그를 확인하세요."
+
+msgid "Setup will remove:"
+msgstr "제거할 항목:"
+
+msgid "The program files and shortcuts"
+msgstr "프로그램 파일 및 바로 가기"
+
+msgid "Also delete settings, profiles and logs"
+msgstr "설정, 프로필 및 로그도 삭제"
+
+msgid "Deleted data cannot be recovered. Leave this unchecked to keep it for a later reinstall."
+msgstr "삭제한 데이터는 복구할 수 없습니다. 나중에 다시 사용하려면 선택하지 마세요."
+
+msgid "Customize"
+msgstr "사용자 지정"
+
+msgid "Back"
+msgstr "뒤로"
+
+msgid "Hide details"
+msgstr "세부 정보 숨기기"
+
+msgid "Show details"
+msgstr "세부 정보 표시"
+
+msgid "Copy details"
+msgstr "세부 정보 복사"
+
+msgid "Cancel"
+msgstr "취소"
+
+msgid "Finish"
+msgstr "완료"
+
+msgid "Close"
+msgstr "닫기"
+
+msgid "Updating {}"
+msgstr "{} 업데이트 중"
+
+msgid "Stop running programs"
+msgstr "실행 중인 프로그램 중지"
+
+msgid "Copy program files"
+msgstr "프로그램 파일 복사"
+
+msgid "Register with Windows"
+msgstr "Windows에 등록"
+
+msgid "Create shortcuts"
+msgstr "바로 가기 만들기"
+
+msgid "Remove program files"
+msgstr "프로그램 파일 제거"
+
+msgid "Restore previous files"
+msgstr "이전 파일 복원"
+
+msgid "Install WebView2"
+msgstr "WebView2 설치"
+
+msgid "The installation folder is not writable."
+msgstr "설치 폴더에 쓸 수 없습니다."
+
+msgid "Setup was cancelled"
+msgstr "설치가 취소되었습니다"
+
+msgid "Installation did not finish"
+msgstr "설치가 완료되지 않았습니다"
+
+msgid "Uninstall did not finish"
+msgstr "제거가 완료되지 않았습니다"
+
+msgid "Install"
+msgstr "설치"
+
+msgid "Update"
+msgstr "업데이트"
+
+msgid "Downgrade"
+msgstr "다운그레이드"
+
+msgid "Reinstall"
+msgstr "다시 설치"
+
+msgid "Prepare setup"
+msgstr "설치 프로그램 준비"
+
+msgid "Prepare installation"
+msgstr "설치 준비"
+
+msgid "Verify installed files"
+msgstr "설치된 파일 확인"
+
+msgid "Complete installation"
+msgstr "설치 마무리"
+
+msgid "Prepare uninstall"
+msgstr "제거 준비"
+
+msgid "Complete uninstall"
+msgstr "제거 마무리"
+
+msgid "Launch application"
+msgstr "앱 실행"
+
+msgid "Copying {} ({} of {})"
+msgstr "{} 복사 중 ({} / {})"
+
+msgid "Waiting for {}"
+msgstr "{} 대기 중"
+
+msgid "Process: {}"
+msgstr "프로세스: {}"
+
+msgid "Warning — {} / {}: {}"
+msgstr "경고 — {} / {}: {}"
+
+msgid "Ignored option: {}"
+msgstr "무시된 옵션: {}"
+
+msgid "Completed (exit code {})"
+msgstr "완료 (종료 코드 {})"
+
+msgid "Could not perform this action: {}"
+msgstr "이 작업을 수행할 수 없습니다: {}"
+
+msgid "View license"
+msgstr "라이선스 보기"
