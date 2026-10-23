@@ -6,3 +6,19 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+clap.workspace = true
+editpe.workspace = true
+glob.workspace = true
+nyanpasu-installer-format = { path = '../nyanpasu-installer-format' }
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shlex.workspace = true
+snafu.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+zstd.workspace = true

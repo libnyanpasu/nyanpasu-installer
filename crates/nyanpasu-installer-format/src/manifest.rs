@@ -1,0 +1,241 @@
+//! Portable, versioned product metadata and safe Windows-relative file names.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use snafu::Snafu;
+use strum::{EnumIter, FromRepr, VariantArray};
+
+use crate::placeholder::FORMAT_VERSION;
+
+/// Permitted installation scopes, using Tauri's NSIS spelling in JSON.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    EnumIter,
+    VariantArray,
+    FromRepr,
+)]
+#[repr(u8)]
+pub enum InstallMode {
+    /// Current user only (Tauri default).
+    #[default]
+    #[serde(rename = "currentUser")]
+    CurrentUser = 0,
+    /// All users only.
+    #[serde(rename = "perMachine")]
+    PerMachine = 1,
+    /// Let the user choose the scope.
+    #[serde(rename = "both")]
+    Both = 2,
+}
+
+/// Runtime source selected when packing.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, EnumIter, VariantArray, FromRepr,
+)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum WebView2Mode {
+    /// Auxiliary bootstrapper included in the payload.
+    Embed = 0,
+    /// Core downloads a bootstrapper at runtime.
+    Download = 1,
+    /// Runtime files installed under `WebView2/`.
+    Fixed = 2,
+}
+
+/// Determines whether an entry belongs in the install record.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, EnumIter, VariantArray, FromRepr,
+)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum EntryKind {
+    /// A file installed into the application directory.
+    InstalledFile = 0,
+    /// A bootstrapper staged only for execution.
+    WebView2Bootstrapper = 1,
+    /// License displayed by the wizard, not an installed file.
+    License = 2,
+}
+
+/// Product-specific plugin options from `installer.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct InstallerOptions {
+    /// Processes eligible for shutdown.
+    #[serde(default)]
+    pub processes: ProcessOptions,
+    /// Absent means neither service plugin runs.
+    pub service: Option<ServiceOptions>,
+    /// Known Folder placeholders remain unresolved until runtime.
+    #[serde(default)]
+    pub app_data: AppDataOptions,
+}
+
+/// StopProcesses configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessOptions {
+    /// Executable file names.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// Optional service integration configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ServiceOptions {
+    /// Service command executable, with Known Folder placeholders.
+    pub path: String,
+    /// Service data directory, with Known Folder placeholders.
+    pub data_dir: String,
+}
+
+/// Paths removed only when the user chooses data removal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppDataOptions {
+    /// Directories with unresolved Known Folder placeholders.
+    #[serde(default)]
+    pub dirs: Vec<String>,
+}
+
+/// One contiguous file in the decompressed stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Windows-relative path, always separated by `/`.
+    pub path: String,
+    /// Uncompressed length.
+    pub len: u64,
+    /// SHA-256 of exactly `len` content bytes.
+    pub sha256: [u8; 32],
+    /// Installation or auxiliary role.
+    pub kind: EntryKind,
+}
+
+/// The postcard header at the beginning of the zstd stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallManifest {
+    /// Reject before attempting to interpret future layouts.
+    pub format_version: u16,
+    /// Display name, also used for output names and uninstall registration.
+    pub product_name: String,
+    /// Product semantic version, including prerelease/build metadata.
+    pub version: String,
+    /// Application identifier and shortcut AUMID.
+    pub identifier: String,
+    /// Publisher and registry path manufacturer.
+    pub manufacturer: String,
+    /// Installed executable file name, including `.exe`.
+    pub main_binary_name: String,
+    /// Allowed scopes.
+    pub install_mode: InstallMode,
+    /// Tauri defaults this to true.
+    pub allow_downgrades: bool,
+    /// Runtime source.
+    pub webview2: WebView2Mode,
+    /// Built-in plugin configuration.
+    pub installer: InstallerOptions,
+    /// Contents follow in this exact order.
+    pub entries: Vec<Entry>,
+}
+
+/// Manifest validation failures.
+#[derive(Debug, Snafu)]
+pub enum Error {
+    #[snafu(display("unsupported manifest version {version}"))]
+    ReadVersion { version: u16 },
+    #[snafu(display("unsafe Windows relative path {path:?}"))]
+    ValidatePath { path: String },
+    #[snafu(display("duplicate or conflicting entry path {path:?}"))]
+    ValidateEntries { path: String },
+    #[snafu(display("entry sizes overflow u64"))]
+    SumLengths,
+}
+
+/// Validate on every platform using Windows rules, including device names and ADS.
+pub fn validate_relative_path(path: &str) -> Result<(), Error> {
+    let valid = !path.is_empty()
+        && path.split('/').all(|part| {
+            let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+            let device = matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            ) || stem
+                .strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|s| {
+                    matches!(
+                        s,
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                });
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.ends_with(['.', ' '])
+                && !part
+                    .chars()
+                    .any(|c| c.is_control() || "\\:<>\"|?*".contains(c))
+                && !device
+        });
+    if !valid {
+        return Err(Error::ValidatePath {
+            path: path.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Reject aliases and file/directory collisions before any extraction happens.
+pub fn validate_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    for path in paths {
+        validate_relative_path(path)?;
+        if !seen.insert(path.to_lowercase()) {
+            return Err(Error::ValidateEntries {
+                path: path.to_owned(),
+            });
+        }
+    }
+    for path in &seen {
+        for (i, _) in path.match_indices('/') {
+            if seen.contains(&path[..i]) {
+                return Err(Error::ValidateEntries {
+                    path: path.to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+impl InstallManifest {
+    /// Validate version, paths and aggregate sizes before reading file contents.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.format_version != FORMAT_VERSION {
+            return Err(Error::ReadVersion {
+                version: self.format_version,
+            });
+        }
+        validate_relative_path(&self.main_binary_name)?;
+        validate_paths(self.entries.iter().map(|e| e.path.as_str()))?;
+        self.total_len()?;
+        Ok(())
+    }
+
+    /// Total uncompressed content bytes, including auxiliary entries.
+    pub fn total_len(&self) -> Result<u64, Error> {
+        self.entries.iter().try_fold(0u64, |sum, entry| {
+            sum.checked_add(entry.len).ok_or(Error::SumLengths)
+        })
+    }
+}

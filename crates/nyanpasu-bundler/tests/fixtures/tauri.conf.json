@@ -1,0 +1,30 @@
+{
+  "$schema": "../../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Clash Nyanpasu",
+  "version": "2.0.0-rc.2",
+  "identifier": "moe.elaina.clash.nyanpasu",
+  "mainBinaryName": "Clash Nyanpasu",
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper" },
+      "nsis": {
+        "displayLanguageSelector": true,
+        "installerIcon": "icons/icon.ico",
+        "installMode": "both",
+        "template": "./templates/installer.nsi"
+      }
+    },
+    "resources": ["resources"],
+    "externalBin": ["sidecar/clash", "sidecar/mihomo", "sidecar/mihomo-alpha", "sidecar/clash-rs", "sidecar/clash-rs-alpha", "sidecar/meow", "sidecar/meow-alpha", "sidecar/nyanpasu-service"],
+    "icon": ["icons/32x32.png", "icons/icon.ico"],
+    "copyright": "Copyright © 2024-2026 LibNyanpasu",
+    "shortDescription": "Clash Nyanpasu! (∠・ω< )⌒☆",
+    "licenseFile": "../../LICENSE",
+    "createUpdaterArtifacts": "v1Compatible"
+  },
+  "build": { "beforeBuildCommand": "unused" },
+  "app": { "windows": [] },
+  "plugins": { "updater": { "endpoints": [] } }
+}
