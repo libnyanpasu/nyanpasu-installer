@@ -15,6 +15,7 @@ nyanpasu-installer-core = { path = '../nyanpasu-installer-core' }
 nyanpasu-installer-format = { path = '../nyanpasu-installer-format' }
 tempfile.workspace = true
 sha2.workspace = true
+windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [[bin]]
 name = 'nyanpasu-e2e-fake-app'

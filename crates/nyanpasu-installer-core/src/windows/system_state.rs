@@ -96,6 +96,9 @@ fn scm_remove(name: &str) -> io::Result<()> {
     Ok(())
 }
 impl State for WindowsState {
+    fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf> {
+        path.canonicalize()
+    }
     fn exists(&mut self, path: &Path) -> io::Result<bool> {
         path.try_exists()
     }

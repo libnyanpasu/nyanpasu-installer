@@ -265,6 +265,7 @@ fn uninstall(case: &Fixture, delete_data: bool) {
         )
         .unwrap();
     case.seed_integrations();
+    seed_short_protocol_command(case);
     case.uninstall(delete_data);
     for file in owned {
         assert!(!case.install.join(file).exists());
@@ -295,6 +296,43 @@ fn uninstall(case: &Fixture, delete_data: bool) {
     for path in &case.data {
         assert_eq!(path.exists(), !delete_data, "{}", path.display());
     }
+}
+
+// Volumes without 8.3 names return the original spelling; keep the normal E2E
+// coverage there, and exercise an explicit alias wherever the volume supports it.
+fn seed_short_protocol_command(case: &Fixture) {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::{Win32::Storage::FileSystem::GetShortPathNameW, core::PCWSTR};
+    let executable = case.install.join(&case.binary);
+    let wide: Vec<u16> = executable
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let required = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), None) };
+    if required == 0 {
+        println!("8.3 path unavailable; keeping original protocol command");
+        return;
+    }
+    let mut short = vec![0u16; required as usize];
+    let len = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut short)) };
+    assert!(len > 0 && len < required);
+    let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&short[..len as usize]));
+    assert_eq!(
+        fs::canonicalize(&short).unwrap(),
+        fs::canonicalize(&executable).unwrap()
+    );
+    println!("Uninstall protocol command target: {}", short.display());
+    WindowsRegistry
+        .write_key(
+            Hive::CurrentUser,
+            &format!(r"{}\shell\open\command", case.protocol_key()),
+            Some(&Key::from([(
+                "".into(),
+                Value::String(format!("\"{}\" \"%1\"", short.display())),
+            )])),
+        )
+        .unwrap();
 }
 
 fn sha256(path: &Path) -> [u8; 32] {

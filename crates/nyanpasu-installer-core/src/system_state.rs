@@ -65,7 +65,7 @@ pub fn reset_flags(state: &ProxyState, options: &SystemProxyOptions) -> Option<u
 }
 
 pub fn protocol_owned(
-    registry: &mut dyn Registry,
+    registry: &mut dyn State,
     hive: Hive,
     path: &str,
     executable: &Path,
@@ -95,7 +95,17 @@ pub fn protocol_owned(
             .trim_start_matches(r"\\?\")
             .to_lowercase()
     };
-    Ok(target.is_some_and(|t| normalize(t) == normalize(&executable.to_string_lossy())))
+    Ok(target.is_some_and(|target| {
+        match (
+            registry.canonicalize(Path::new(target)),
+            registry.canonicalize(executable),
+        ) {
+            (Ok(target), Ok(executable)) => {
+                normalize(&target.to_string_lossy()) == normalize(&executable.to_string_lossy())
+            }
+            _ => normalize(target) == normalize(&executable.to_string_lossy()),
+        }
+    }))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +126,11 @@ pub enum Task {
         executable: PathBuf,
         identifier: String,
     },
+    /// Ownership was established before uninstall removed the executable.
+    RemoveOwnedProtocol {
+        hive: Hive,
+        key: String,
+    },
     ResetProxy(SystemProxyOptions),
     RemoveUserData {
         dirs: Vec<String>,
@@ -131,7 +146,9 @@ impl Task {
             Self::RemoveValue { key, value, .. } => {
                 format!("HKLM\\{}: {value}", key.rsplit('\\').next().unwrap_or(key))
             }
-            Self::RemoveProtocol { key, .. } => format!("HKLM\\{key}"),
+            Self::RemoveProtocol { key, .. } | Self::RemoveOwnedProtocol { key, .. } => {
+                format!("HKLM\\{key}")
+            }
             _ => format!("{self:?}"),
         }
     }
@@ -141,6 +158,10 @@ impl Task {
             self,
             Self::RemoveService { .. }
                 | Self::RemoveValue {
+                    hive: Hive::LocalMachine | Hive::LocalMachine32,
+                    ..
+                }
+                | Self::RemoveOwnedProtocol {
                     hive: Hive::LocalMachine | Hive::LocalMachine32,
                     ..
                 }
@@ -189,6 +210,8 @@ pub enum BatchOutcome {
 /// Native effects consumed by cleanup policy. Fakes never access the real proxy,
 /// services or shared registry keys.
 pub trait State: Registry {
+    /// Resolve an existing path through filesystem aliases, including Windows 8.3 names.
+    fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf>;
     fn exists(&mut self, path: &Path) -> io::Result<bool>;
     fn service_exists(&mut self, name: &str) -> io::Result<bool>;
     fn remove_service(
@@ -241,6 +264,7 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
             }
             state.remove_tree(*hive, key)?;
         }
+        Task::RemoveOwnedProtocol { hive, key } => state.remove_tree(*hive, key)?,
         Task::ResetProxy(options) => {
             let before = state.proxy()?;
             if let Some(flags) = reset_flags(&before, options) {

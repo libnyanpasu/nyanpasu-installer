@@ -918,6 +918,7 @@ fn nsis_takeover_uses_current_inventory_plus_old_main_without_running_uninstalle
 #[test]
 fn uninstall_deletes_only_recorded_files_and_verified_shortcuts() {
     let (mut world, mut plan) = World::upgrade();
+    world.commands.pending = true;
     plan.mode = Mode::Uninstall;
     plan.update = false;
     let desktop = (
@@ -2288,5 +2289,39 @@ mod sessions {
         let done = h.until(|s| s.exit_code.is_some());
         assert_eq!(done.failure.unwrap().kind, FailureKind::Cancelled);
         assert_eq!(h.fs.lock().unwrap().snapshot(), before);
+    }
+}
+
+#[test]
+fn user_integrations_capture_ownership_before_files_are_deleted() {
+    for owned in [false, true] {
+        let (mut world, mut plan) = World::setup();
+        plan.manifest.plugins.protocols = vec!["test-protocol".into()];
+        plan.manifest.plugins.run_value = Some("Test".into());
+        world.commands.pending = owned;
+        let plugin = plugins::remove_integrations::RemoveIntegrations::default();
+        plugin
+            .on(Phase::BeforeUninstall, &plan, &mut world.context())
+            .unwrap();
+        assert!(world.commands.tasks.is_empty());
+        // Simulate loss of path-based ownership detection after file deletion.
+        world.commands.pending = !owned;
+        plugin
+            .on(Phase::AfterUninstall, &plan, &mut world.context())
+            .unwrap();
+        assert_eq!(world.commands.tasks.len(), usize::from(owned));
+        if owned {
+            let (tasks, context) = &world.commands.tasks[0];
+            assert_eq!(*context, TaskContext::User);
+            assert_eq!(tasks.len(), 3);
+            assert!(
+                matches!(&tasks[2], Task::RemoveOwnedProtocol { hive: Hive::CurrentUser, key } if key == r"Software\Classes\test-protocol")
+            );
+        }
+        world.commands.tasks.clear();
+        plugin
+            .on(Phase::AfterUninstall, &plan, &mut world.context())
+            .unwrap();
+        assert!(world.commands.tasks.is_empty());
     }
 }

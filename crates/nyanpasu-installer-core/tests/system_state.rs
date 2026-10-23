@@ -4,9 +4,14 @@ use nyanpasu_installer_core::{
     system_state::*,
 };
 use nyanpasu_installer_format::manifest::{DirPointer, SystemProxyOptions};
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 #[derive(Default)]
 struct Fake {
+    canonical: BTreeMap<PathBuf, PathBuf>,
     keys: BTreeMap<(Hive, String), Key>,
     proxy: ProxyState,
     flags: Vec<u32>,
@@ -40,6 +45,12 @@ impl Registry for Fake {
     }
 }
 impl State for Fake {
+    fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf> {
+        self.canonical
+            .get(path)
+            .cloned()
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
     fn exists(&mut self, _: &Path) -> io::Result<bool> {
         Ok(self.paths)
     }
@@ -237,4 +248,61 @@ fn user_and_machine_contexts_choose_correct_dispatch() {
         Dispatch::Elevate
     );
     assert_eq!(dispatch(TaskContext::Elevated, true, true), Dispatch::Local);
+}
+
+#[test]
+fn protocol_paths_resolve_aliases_and_fall_back_only_on_resolution_failure() {
+    let long = r"C:\Users\Runner Account\Apps\Test.exe";
+    let spelling = "c:/users/runner account/apps/test.exe";
+    let short = r"C:\Users\RUNNER~1\Apps\TEST~1.EXE";
+    let other = r"C:\Other\Test.exe";
+    for (target, executable, resolved_target, resolved_exe, owned) in [
+        (short, long, Some(long), Some(long), true),
+        (long, short, Some(long), Some(long), true),
+        (other, long, Some(other), Some(long), false),
+        (short, long, None, Some(long), false),
+        (short, long, Some(long), None, false),
+        (short, long, None, None, false),
+        (spelling, long, None, Some(long), true),
+        (spelling, long, Some(long), None, true),
+        (long, long, None, None, true),
+    ] {
+        let mut fake = Fake::default();
+        for (path, canonical) in [(target, resolved_target), (executable, resolved_exe)] {
+            if let Some(canonical) = canonical {
+                fake.canonical.insert(path.into(), canonical.into());
+            }
+        }
+        let key = r"Software\Classes\test";
+        fake.keys
+            .insert((Hive::CurrentUser, key.into()), Key::new());
+        fake.keys.insert(
+            (Hive::CurrentUser, format!(r"{key}\shell\open\command")),
+            [("".into(), Value::String(format!("\"{target}\" \"%1\"")))].into(),
+        );
+        assert_eq!(
+            protocol_owned(
+                &mut fake,
+                Hive::CurrentUser,
+                key,
+                Path::new(executable),
+                "test.app"
+            )
+            .unwrap(),
+            owned,
+            "{target} / {executable}"
+        );
+        if owned {
+            fake.canonical.clear();
+            execute(
+                &Task::RemoveOwnedProtocol {
+                    hive: Hive::CurrentUser,
+                    key: key.into(),
+                },
+                &mut fake,
+            )
+            .unwrap();
+            assert!(fake.keys.is_empty());
+        }
+    }
 }

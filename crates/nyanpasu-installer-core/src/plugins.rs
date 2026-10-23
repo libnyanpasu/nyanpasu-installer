@@ -87,7 +87,7 @@ pub fn builtins() -> Vec<Box<dyn Plugin>> {
         Box::new(stop_processes::StopProcesses),
         Box::new(reset_proxy::ResetSystemProxy),
         Box::new(remove_service::RemoveService),
-        Box::new(remove_integrations::RemoveIntegrations),
+        Box::new(remove_integrations::RemoveIntegrations::default()),
         Box::new(remove_app_data::RemoveAppData),
         Box::new(webview::WebView2),
     ]
@@ -420,28 +420,56 @@ pub mod reset_proxy {
 
 pub mod remove_integrations {
     use super::*;
-    use crate::system_state::{TaskContext, integration_tasks};
-    pub struct RemoveIntegrations;
+    use crate::system_state::{Task, TaskContext, integration_tasks};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    pub struct RemoveIntegrations {
+        owned: Mutex<Vec<Task>>,
+    }
     impl Plugin for RemoveIntegrations {
         fn name(&self) -> &'static str {
             "RemoveIntegrations"
         }
         fn on(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError> {
-            if phase != Phase::AfterUninstall || plan.update {
+            if plan.update {
                 return Ok(());
             }
-            let options = &plan.manifest.plugins;
-            let tasks = integration_tasks(
-                options.run_value.as_deref(),
-                &options.protocols,
-                &plan
-                    .choices
-                    .directory
-                    .join(&plan.manifest.product.main_binary),
-                &plan.manifest.product.identifier,
-                false,
-            );
-            run_tasks(cx, phase, self.name(), &tasks, TaskContext::User)?;
+            if phase == Phase::BeforeUninstall {
+                let mut owned = self.owned.lock().unwrap();
+                owned.clear();
+                let options = &plan.manifest.plugins;
+                for task in integration_tasks(
+                    options.run_value.as_deref(),
+                    &options.protocols,
+                    &plan
+                        .choices
+                        .directory
+                        .join(&plan.manifest.product.main_binary),
+                    &plan.manifest.product.identifier,
+                    false,
+                ) {
+                    match cx.commands.task_pending(&task) {
+                        Ok(true) => owned.push(match task {
+                            Task::RemoveProtocol { hive, key, .. } => {
+                                Task::RemoveOwnedProtocol { hive, key }
+                            }
+                            task => task,
+                        }),
+                        Ok(false) => {}
+                        Err(e) => warn(
+                            cx,
+                            phase,
+                            self.name(),
+                            format!("cannot detect {task:?}: {e}"),
+                        ),
+                    }
+                }
+            } else if phase == Phase::AfterUninstall {
+                // Paths can no longer be resolved after the file transaction commits.
+                let tasks = std::mem::take(&mut *self.owned.lock().unwrap());
+                run_tasks(cx, phase, self.name(), &tasks, TaskContext::User)?;
+            }
             Ok(())
         }
     }
