@@ -51,7 +51,7 @@ The single ignored matrix runs these cases sequentially:
 | Case | Assertions |
 | --- | --- |
 | Fresh `/S /CurrentUser /D=...` | Every installed payload hash/length, complete v2 record, sidecar suffix removal, resources, §6.2 registry strings/DWORDs/EstimatedSize, start-menu and default desktop links, AUMID |
-| NSIS takeover, Tauri 2 | Exact `/P /UPDATE /R /ARGS "a b" "/x"`; NSIS-shaped preferences/uninstall registration and no record; old main removed, known resources replaced, branded bare uninstaller hash matches payload, unknown user file retained, integrations retained, no new shortcuts, app argv `['a b','/x']`, unelevated token and installed cwd |
+| NSIS takeover, Tauri 2 | Exact `/P /UPDATE /R /ARGS "a b" "/x"`; NSIS-shaped preferences/uninstall registration and no record; old main removed, known resources replaced, branded bare uninstaller hash matches payload, unknown user file retained, integrations retained, no new shortcuts, app argv `['a b','/x']`, unelevated token (asserted when the harness itself is unelevated) and installed cwd |
 | NSIS takeover, Tauri 1 | Exact `/P /R /NS /UPDATE /ARGS a b`; same checks, argv `['a','b']` |
 | Our recorded update | Removed old resource disappears by record diff, new resource/version arrive, unknown user file and existing links/integrations survive |
 | `uninstall.exe /S` | All recorded files, uninstall registration, owned links and test integrations disappear; unknown file and app data survive; temporary executable/directory eventually disappear |
