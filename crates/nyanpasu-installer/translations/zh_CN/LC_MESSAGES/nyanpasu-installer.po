@@ -1,0 +1,190 @@
+msgid ""
+msgstr ""
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Some programs are still running"
+msgstr "以下程序仍在运行"
+
+msgid "Setup needs to close them to continue. Active proxy connections will be interrupted."
+msgstr "需要关闭它们才能继续，当前的代理连接会中断。"
+
+msgid "Cancel setup"
+msgstr "取消安装"
+
+msgid "Close and continue"
+msgstr "关闭并继续"
+
+msgid "Clash Nyanpasu Setup"
+msgstr "Clash Nyanpasu 安装程序"
+
+msgid "Installation options"
+msgstr "安装选项"
+
+msgid "Clash Nyanpasu {} · {}"
+msgstr "Clash Nyanpasu {} · {}"
+
+msgid "Clash Nyanpasu {} is installed"
+msgstr "已安装 Clash Nyanpasu {}"
+
+msgid "Choose how to install version {}"
+msgstr "选择安装 {} 版本的方式"
+
+msgid "License"
+msgstr "许可证"
+
+msgid "Uninstalling Clash Nyanpasu"
+msgstr "正在卸载 Clash Nyanpasu"
+
+msgid "Installing Clash Nyanpasu {}"
+msgstr "正在安装 Clash Nyanpasu {}"
+
+msgid "Please wait while setup finishes."
+msgstr "请稍候，马上就好。"
+
+msgid "Uninstall Clash Nyanpasu {}"
+msgstr "卸载 Clash Nyanpasu {}"
+
+msgid "Install Clash Nyanpasu"
+msgstr "安装 Clash Nyanpasu"
+
+msgid "Version {} · {}"
+msgstr "版本 {} · {}"
+
+msgid "Installs for your account to {}"
+msgstr "将为当前用户安装到 {}"
+
+msgid "By installing, you agree to the"
+msgstr "安装即表示你同意"
+
+msgid "GNU GPL v3.0 license"
+msgstr "GNU GPL v3.0 许可证"
+
+msgid "Install for"
+msgstr "安装范围"
+
+msgid "Only me"
+msgstr "仅为我安装"
+
+msgid "No administrator rights needed. Recommended."
+msgstr "不需要管理员权限。推荐。"
+
+msgid "All users"
+msgstr "为所有用户安装"
+
+msgid "Installs to Program Files. Requires administrator rights."
+msgstr "安装到 Program Files，需要管理员权限。"
+
+msgid "Location"
+msgstr "安装位置"
+
+msgid "Browse…"
+msgstr "浏览…"
+
+msgid "Create a desktop shortcut"
+msgstr "创建桌面快捷方式"
+
+msgid "The installed version is newer than this one. Downgrading may not read settings written by the newer version."
+msgstr "已安装的版本比此版本新。降级后可能无法读取新版本写入的设置。"
+
+msgid "Update to {}"
+msgstr "更新到 {}"
+
+msgid "Reinstall {}"
+msgstr "重新安装 {}"
+
+msgid "Install {} over the newer version"
+msgstr "用 {} 覆盖较新的版本"
+
+msgid "Keeps your settings and data and replaces the program files."
+msgstr "保留设置与数据，只替换程序文件。"
+
+msgid "Uninstall"
+msgstr "卸载"
+
+msgid "Uninstall first, then install"
+msgstr "先卸载，再安装"
+
+msgid "Removes Clash Nyanpasu from this computer."
+msgstr "从此电脑移除 Clash Nyanpasu。"
+
+msgid "Removes the old program files before installing. Settings and data are kept."
+msgstr "安装前先移除旧的程序文件，设置与数据仍会保留。"
+
+msgid "Clash Nyanpasu has been uninstalled"
+msgstr "Clash Nyanpasu 已卸载"
+
+msgid "Clash Nyanpasu {} is ready"
+msgstr "Clash Nyanpasu {} 已安装完成"
+
+msgid "Thanks for using Clash Nyanpasu."
+msgstr "感谢使用 Clash Nyanpasu。"
+
+msgid "You can find it in the Start menu."
+msgstr "可以在开始菜单中找到它。"
+
+msgid "Start Clash Nyanpasu now"
+msgstr "立即启动 Clash Nyanpasu"
+
+msgid "Uninstall did not finish"
+msgstr "卸载未完成"
+
+msgid "Installation did not finish"
+msgstr "安装未完成"
+
+msgid "All changes were rolled back. The previous installation, if any, is unchanged."
+msgstr "所有更改均已撤销，原有安装（如有）不受影响。"
+
+msgid "Setup will remove:"
+msgstr "将移除："
+
+msgid "The program files and shortcuts"
+msgstr "程序文件与快捷方式"
+
+msgid "Nyanpasu Service, if it is installed"
+msgstr "Nyanpasu 服务（如已安装）"
+
+msgid "Start-at-login and clash:// link handling"
+msgstr "开机自启与 clash:// 链接关联"
+
+msgid "Also delete settings, profiles and logs"
+msgstr "同时删除设置、订阅与日志"
+
+msgid "Deleted data cannot be recovered. Leave this unchecked to keep it for a later reinstall."
+msgstr "删除后无法恢复。不勾选则保留，重新安装后可继续使用。"
+
+msgid "Customize"
+msgstr "自定义"
+
+msgid "Install"
+msgstr "安装"
+
+msgid "Back"
+msgstr "返回"
+
+msgid "Hide details"
+msgstr "隐藏详细信息"
+
+msgid "Show details"
+msgstr "显示详细信息"
+
+msgid "Finish"
+msgstr "完成"
+
+msgid "Copy details"
+msgstr "复制详细信息"
+
+msgid "Open log"
+msgstr "打开日志"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Updating Clash Nyanpasu"
+msgstr "正在更新 Clash Nyanpasu"

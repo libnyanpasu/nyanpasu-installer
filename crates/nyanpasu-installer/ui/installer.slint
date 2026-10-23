@@ -1,0 +1,832 @@
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ProgressIndicator, Spinner, TextEdit } from "std-widgets.slint";
+export { Palette } from "std-widgets.slint";
+
+export enum Page {
+    welcome,
+    options,
+    maintenance,
+    license,
+    progress,
+    finished,
+    failed,
+    uninstall,
+}
+
+// Relation of this installer's version to the installed one.
+export enum Existing {
+    older,
+    same,
+    newer,
+}
+
+export enum StepState {
+    pending,
+    active,
+    done,
+}
+
+export struct Step {
+    label: string,
+    state: StepState,
+}
+
+global Brand {
+    out property <color> accent: #3e64a7;
+    out property <brush> banner: @linear-gradient(90deg, #2c4a80 0%, #3e64a7 55%, #5a7fc2 100%);
+    out property <color> success: #2e7d32;
+    out property <color> danger: #c42b1c;
+    out property <color> warning: #c27c0e;
+}
+
+component Dim inherits Text {
+    color: Palette.foreground.with-alpha(0.68);
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+component SectionTitle inherits Text {
+    color: Palette.foreground;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+component Link inherits Text {
+    callback clicked;
+    color: touch.has-hover ? Brand.accent.brighter(0.3) : Palette.accent-background;
+    accessible-role: button;
+    accessible-label: self.text;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The UAC shield marks choices that will ask for administrator rights.
+component Shield inherits Path {
+    width: 14px;
+    height: 16px;
+    viewbox-width: 14;
+    viewbox-height: 16;
+    commands: "M 7 0 L 14 2.6 L 14 7.6 C 14 11.6 11 14.6 7 16 C 3 14.6 0 11.6 0 7.6 L 0 2.6 Z";
+    fill: Palette.accent-background;
+    accessible-role: image;
+}
+
+component Badge inherits Rectangle {
+    in property <bool> success;
+    width: 56px;
+    height: 56px;
+    border-radius: 28px;
+    background: root.success ? Brand.success : Brand.danger;
+    Path {
+        viewbox-width: 56;
+        viewbox-height: 56;
+        stroke: white;
+        stroke-width: 4px;
+        commands: root.success ? "M 17 29 L 25 37 L 40 21" : "M 20 20 L 36 36 M 36 20 L 20 36";
+    }
+}
+
+component WarningMark inherits Rectangle {
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    background: Brand.warning;
+    Text {
+        text: "!";
+        color: white;
+        font-size: 13px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// A radio choice drawn as a card, so each option can carry an explanation.
+component OptionCard inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> selected;
+    in property <bool> elevated;
+    in property <bool> enabled: true;
+    callback clicked;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.title;
+    accessible-description: root.description;
+    accessible-action-default => { root.clicked(); }
+    border-radius: 6px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Palette.accent-background : Palette.border;
+    background: touch.has-hover && !root.selected ? Palette.control-background.with-alpha(0.7) : Palette.control-background;
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: root.selected ? 5px : 1px;
+                border-color: root.selected ? Palette.accent-background : Palette.foreground.with-alpha(0.55);
+                background: Palette.background;
+            }
+        }
+        VerticalLayout {
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: root.title;
+                    color: Palette.foreground;
+                    font-weight: 600;
+                }
+                if root.elevated: VerticalLayout {
+                    alignment: center;
+                    Shield { }
+                }
+            }
+            Dim {
+                text: root.description;
+            }
+        }
+    }
+}
+
+component StepItem inherits HorizontalLayout {
+    in property <Step> step;
+    spacing: 10px;
+    height: 26px;
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        if root.step.state == StepState.done: Rectangle {
+            border-radius: 9px;
+            background: Brand.success;
+            Path {
+                viewbox-width: 18;
+                viewbox-height: 18;
+                stroke: white;
+                stroke-width: 2px;
+                commands: "M 5 9.5 L 8 12.5 L 13.5 6.5";
+            }
+        }
+        if root.step.state == StepState.active: Spinner {
+            width: 18px;
+            height: 18px;
+            indeterminate: true;
+        }
+        if root.step.state == StepState.pending: Rectangle {
+            border-radius: 9px;
+            border-width: 1.5px;
+            border-color: Palette.foreground.with-alpha(0.35);
+        }
+    }
+    Text {
+        text: root.step.label;
+        vertical-alignment: center;
+        color: root.step.state == StepState.pending ? Palette.foreground.with-alpha(0.55) : Palette.foreground;
+        font-weight: root.step.state == StepState.active ? 600 : 400;
+    }
+}
+
+component Banner inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    height: 72px;
+    background: Brand.banner;
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icon.png");
+                width: 40px;
+                height: 40px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: white;
+                font-size: 18px;
+                font-weight: 600;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: #ffffffcc;
+                font-size: 12px;
+            }
+        }
+    }
+}
+
+component Footer inherits Rectangle {
+    height: 60px;
+    background: Palette.alternate-background;
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Palette.border;
+    }
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 8px;
+        @children
+    }
+}
+
+// Asks the user before the installer ends processes it needs to stop.
+component Prompt inherits Rectangle {
+    in property <string> processes;
+    callback cancel();
+    callback confirm();
+    background: #00000066;
+    TouchArea { }
+    Rectangle {
+        width: 440px;
+        height: layout.preferred-height;
+        border-radius: 8px;
+        background: Palette.background;
+        border-width: 1px;
+        border-color: Palette.border;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000055;
+        layout := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                WarningMark { }
+                SectionTitle {
+                    text: @tr("Some programs are still running");
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: @tr("Setup needs to close them to continue. Active proxy connections will be interrupted.");
+                color: Palette.foreground;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                border-radius: 4px;
+                background: Palette.alternate-background;
+                height: list.preferred-height;
+                list := VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.processes;
+                        color: Palette.foreground;
+                        font-size: 12px;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button {
+                    text: @tr("Cancel setup");
+                    clicked => { root.cancel(); }
+                }
+                Button {
+                    text: @tr("Close and continue");
+                    primary: true;
+                    clicked => { root.confirm(); }
+                }
+            }
+        }
+    }
+}
+
+export component InstallerWindow inherits Window {
+    title: @tr("Clash Nyanpasu Setup");
+    icon: @image-url("icon.png");
+    preferred-width: 640px;
+    preferred-height: 480px;
+    min-width: 640px;
+    min-height: 480px;
+    background: Palette.background;
+    default-font-size: 14px;
+
+    in property <Page> page;
+    in property <string> version;
+    in property <string> arch;
+    in property <[string]> languages;
+    in-out property <int> language;
+    // Options
+    in-out property <bool> per-machine;
+    in-out property <string> install-dir;
+    in property <string> space-text;
+    in-out property <bool> desktop-shortcut: true;
+    // Maintenance
+    in property <string> installed-version;
+    in property <Existing> existing;
+    // From `allowDowngrades`: when false, a downgrade must uninstall first.
+    in property <bool> allow-downgrade: true;
+    in-out property <bool> uninstall-first;
+    // Progress
+    in property <bool> uninstalling;
+    in property <float> progress;
+    in property <string> progress-detail;
+    in property <[Step]> steps;
+    in-out property <bool> show-log;
+    in property <string> log-text;
+    in property <bool> prompt-visible;
+    in property <string> prompt-processes;
+    // Result
+    in-out property <bool> launch-after: true;
+    in property <string> error-text;
+    // Uninstall
+    in-out property <bool> delete-data;
+    in property <string> license-text;
+
+    callback language-selected(int);
+    callback customize();
+    callback install();
+    callback back();
+    callback browse();
+    callback show-license();
+    callback proceed();
+    callback uninstall();
+    callback cancel();
+    callback prompt-answered(bool);
+    callback finish();
+    callback copy-details();
+    callback open-log();
+
+    VerticalLayout {
+        if root.page == Page.options: Banner {
+            title: @tr("Installation options");
+            subtitle: @tr("Clash Nyanpasu {} · {}", root.version, root.arch);
+        }
+        if root.page == Page.maintenance: Banner {
+            title: @tr("Clash Nyanpasu {} is installed", root.installed-version);
+            subtitle: @tr("Choose how to install version {}", root.version);
+        }
+        if root.page == Page.license: Banner {
+            title: @tr("License");
+            subtitle: "GNU General Public License v3.0";
+        }
+        if root.page == Page.progress: Banner {
+            title: root.uninstalling ? @tr("Uninstalling Clash Nyanpasu") : @tr("Installing Clash Nyanpasu {}", root.version);
+            subtitle: @tr("Please wait while setup finishes.");
+        }
+        if root.page == Page.uninstall: Banner {
+            title: @tr("Uninstall Clash Nyanpasu {}", root.installed-version);
+            subtitle: "";
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+
+            if root.page == Page.welcome: VerticalLayout {
+                padding: 32px;
+                spacing: 8px;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icon.png");
+                        width: 96px;
+                        height: 96px;
+                    }
+                }
+                Rectangle {
+                    height: 8px;
+                }
+                Text {
+                    text: @tr("Install Clash Nyanpasu");
+                    color: Palette.foreground;
+                    font-size: 26px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Dim {
+                    text: @tr("Version {} · {}", root.version, root.arch);
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    height: 12px;
+                }
+                Dim {
+                    text: @tr("Installs for your account to {}", root.install-dir);
+                    horizontal-alignment: center;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Dim {
+                        text: @tr("By installing, you agree to the");
+                        wrap: no-wrap;
+                    }
+                    Link {
+                        text: @tr("GNU GPL v3.0 license");
+                        font-size: 12px;
+                        clicked => { root.show-license(); }
+                    }
+                }
+            }
+
+            if root.page == Page.options: VerticalLayout {
+                padding: 24px;
+                spacing: 10px;
+                alignment: start;
+                SectionTitle {
+                    text: @tr("Install for");
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    OptionCard {
+                        title: @tr("Only me");
+                        description: @tr("No administrator rights needed. Recommended.");
+                        selected: !root.per-machine;
+                        clicked => { root.per-machine = false; }
+                    }
+                    OptionCard {
+                        title: @tr("All users");
+                        description: @tr("Installs to Program Files. Requires administrator rights.");
+                        selected: root.per-machine;
+                        elevated: true;
+                        clicked => { root.per-machine = true; }
+                    }
+                }
+                Rectangle {
+                    height: 6px;
+                }
+                SectionTitle {
+                    text: @tr("Location");
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.install-dir;
+                        accessible-label: @tr("Location");
+                    }
+                    Button {
+                        text: @tr("Browse…");
+                        clicked => { root.browse(); }
+                    }
+                }
+                Dim {
+                    text: root.space-text;
+                }
+                Rectangle {
+                    height: 6px;
+                }
+                CheckBox {
+                    text: @tr("Create a desktop shortcut");
+                    checked <=> root.desktop-shortcut;
+                }
+            }
+
+            if root.page == Page.maintenance: VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                alignment: start;
+                if root.existing == Existing.newer: Rectangle {
+                    border-radius: 6px;
+                    background: Brand.warning.with-alpha(0.12);
+                    border-width: 1px;
+                    border-color: Brand.warning.with-alpha(0.5);
+                    height: warning.preferred-height;
+                    warning := HorizontalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        WarningMark { }
+                        Text {
+                            text: @tr("The installed version is newer than this one. Downgrading may not read settings written by the newer version.");
+                            color: Palette.foreground;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                OptionCard {
+                    title: root.existing == Existing.older ? @tr("Update to {}", root.version)
+                        : root.existing == Existing.same ? @tr("Reinstall {}", root.version) : @tr("Install {} over the newer version", root.version);
+                    description: @tr("Keeps your settings and data and replaces the program files.");
+                    enabled: root.existing != Existing.newer || root.allow-downgrade;
+                    selected: !root.uninstall-first;
+                    clicked => { root.uninstall-first = false; }
+                }
+                OptionCard {
+                    title: root.existing == Existing.same ? @tr("Uninstall") : @tr("Uninstall first, then install");
+                    description: root.existing == Existing.same ? @tr("Removes Clash Nyanpasu from this computer.")
+                        : @tr("Removes the old program files before installing. Settings and data are kept.");
+                    selected: root.uninstall-first;
+                    clicked => { root.uninstall-first = true; }
+                }
+            }
+
+            if root.page == Page.license: VerticalLayout {
+                padding: 16px;
+                TextEdit {
+                    text: root.license-text;
+                    read-only: true;
+                    font-size: 12px;
+                }
+            }
+
+            if root.page == Page.progress: VerticalLayout {
+                padding: 24px;
+                spacing: 10px;
+                alignment: start;
+                ProgressIndicator {
+                    progress: root.progress;
+                }
+                Dim {
+                    text: root.progress-detail;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                Rectangle {
+                    height: 6px;
+                }
+                if !root.show-log: VerticalLayout {
+                    spacing: 4px;
+                    for step in root.steps: StepItem {
+                        step: step;
+                    }
+                }
+                if root.show-log: TextEdit {
+                    text: root.log-text;
+                    read-only: true;
+                    font-size: 12px;
+                    height: 200px;
+                }
+            }
+
+            if root.page == Page.finished: VerticalLayout {
+                padding: 32px;
+                spacing: 10px;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    Badge {
+                        success: true;
+                    }
+                }
+                Rectangle {
+                    height: 6px;
+                }
+                Text {
+                    text: root.uninstalling ? @tr("Clash Nyanpasu has been uninstalled") : @tr("Clash Nyanpasu {} is ready", root.version);
+                    color: Palette.foreground;
+                    font-size: 22px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Dim {
+                    text: root.uninstalling ? @tr("Thanks for using Clash Nyanpasu.") : @tr("You can find it in the Start menu.");
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                if !root.uninstalling: HorizontalLayout {
+                    alignment: center;
+                    padding-top: 12px;
+                    CheckBox {
+                        text: @tr("Start Clash Nyanpasu now");
+                        checked <=> root.launch-after;
+                    }
+                }
+            }
+
+            if root.page == Page.failed: VerticalLayout {
+                padding: 32px;
+                spacing: 10px;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    Badge {
+                        success: false;
+                    }
+                }
+                Text {
+                    text: root.uninstalling ? @tr("Uninstall did not finish") : @tr("Installation did not finish");
+                    color: Palette.foreground;
+                    font-size: 22px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Dim {
+                    text: @tr("All changes were rolled back. The previous installation, if any, is unchanged.");
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    border-radius: 4px;
+                    background: Palette.alternate-background;
+                    height: error.preferred-height;
+                    error := VerticalLayout {
+                        padding: 12px;
+                        Text {
+                            text: root.error-text;
+                            color: Palette.foreground;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            if root.page == Page.uninstall: VerticalLayout {
+                padding: 24px;
+                spacing: 10px;
+                alignment: start;
+                Text {
+                    text: @tr("Setup will remove:");
+                    color: Palette.foreground;
+                }
+                VerticalLayout {
+                    padding-left: 12px;
+                    spacing: 4px;
+                    Dim {
+                        text: "•  " + @tr("The program files and shortcuts");
+                        font-size: 13px;
+                    }
+                    Dim {
+                        text: "•  " + @tr("Nyanpasu Service, if it is installed");
+                        font-size: 13px;
+                    }
+                    Dim {
+                        text: "•  " + @tr("Start-at-login and clash:// link handling");
+                        font-size: 13px;
+                    }
+                }
+                Rectangle {
+                    height: 8px;
+                }
+                CheckBox {
+                    text: @tr("Also delete settings, profiles and logs");
+                    checked <=> root.delete-data;
+                }
+                Dim {
+                    text: @tr("Deleted data cannot be recovered. Leave this unchecked to keep it for a later reinstall.");
+                }
+            }
+        }
+
+        if root.page == Page.welcome: Footer {
+            ComboBox {
+                model: root.languages;
+                current-index <=> root.language;
+                width: 140px;
+                selected => { root.language-selected(self.current-index); }
+            }
+            Rectangle { }
+            Button {
+                text: @tr("Customize");
+                clicked => { root.customize(); }
+            }
+            Button {
+                text: @tr("Install");
+                primary: true;
+                clicked => { root.install(); }
+            }
+        }
+        if root.page == Page.options || root.page == Page.maintenance: Footer {
+            Button {
+                text: @tr("Back");
+                clicked => { root.back(); }
+            }
+            Rectangle { }
+            Button {
+                text: root.page == Page.maintenance && root.uninstall-first && root.existing == Existing.same ? @tr("Uninstall") : @tr("Install");
+                primary: true;
+                clicked => { root.proceed(); }
+            }
+        }
+        if root.page == Page.license: Footer {
+            Rectangle { }
+            Button {
+                text: @tr("Back");
+                clicked => { root.back(); }
+            }
+        }
+        if root.page == Page.progress: Footer {
+            VerticalLayout {
+                alignment: center;
+                Link {
+                    text: root.show-log ? @tr("Hide details") : @tr("Show details");
+                    clicked => { root.show-log = !root.show-log; }
+                }
+            }
+            Rectangle { }
+        }
+        if root.page == Page.finished: Footer {
+            Rectangle { }
+            Button {
+                text: @tr("Finish");
+                primary: true;
+                clicked => { root.finish(); }
+            }
+        }
+        if root.page == Page.failed: Footer {
+            Button {
+                text: @tr("Copy details");
+                clicked => { root.copy-details(); }
+            }
+            Button {
+                text: @tr("Open log");
+                clicked => { root.open-log(); }
+            }
+            Rectangle { }
+            Button {
+                text: @tr("Close");
+                primary: true;
+                clicked => { root.finish(); }
+            }
+        }
+        if root.page == Page.uninstall: Footer {
+            Rectangle { }
+            Button {
+                text: @tr("Cancel");
+                clicked => { root.cancel(); }
+            }
+            Button {
+                text: @tr("Uninstall");
+                primary: true;
+                clicked => { root.uninstall(); }
+            }
+        }
+    }
+
+    if root.prompt-visible: Prompt {
+        processes: root.prompt-processes;
+        cancel => { root.prompt-answered(false); }
+        confirm => { root.prompt-answered(true); }
+    }
+}
+
+// Shown for updates started by the app (`/P /UPDATE`): progress only, no pages.
+export component UpdateWindow inherits Window {
+    title: @tr("Updating Clash Nyanpasu");
+    icon: @image-url("icon.png");
+    preferred-width: 440px;
+    preferred-height: 150px;
+    min-width: 440px;
+    min-height: 150px;
+    background: Palette.background;
+    default-font-size: 14px;
+
+    in property <string> from-version;
+    in property <string> to-version;
+    in property <float> progress;
+    in property <string> progress-detail;
+
+    HorizontalLayout {
+        padding: 24px;
+        spacing: 18px;
+        VerticalLayout {
+            alignment: start;
+            Image {
+                source: @image-url("icon.png");
+                width: 48px;
+                height: 48px;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            alignment: start;
+            SectionTitle {
+                text: @tr("Updating Clash Nyanpasu");
+                font-size: 16px;
+            }
+            Dim {
+                text: root.from-version + "  →  " + root.to-version;
+                font-size: 13px;
+            }
+            Rectangle {
+                height: 4px;
+            }
+            ProgressIndicator {
+                progress: root.progress;
+            }
+            Dim {
+                text: root.progress-detail;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+    }
+}
