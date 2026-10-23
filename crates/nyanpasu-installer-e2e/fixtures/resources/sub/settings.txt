@@ -1,0 +1,1 @@
+test-only resource; not a real application configuration

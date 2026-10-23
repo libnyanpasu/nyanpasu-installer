@@ -2673,6 +2673,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyanpasu-installer-e2e"
+version = "0.1.0"
+dependencies = [
+ "nyanpasu-bundler",
+ "nyanpasu-installer-core",
+ "nyanpasu-installer-format",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "nyanpasu-installer-format"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,18 @@
+{
+  "productName": "Nyanpasu E2E Test Only",
+  "identifier": "invalid.nyanpasu.e2e.test-only",
+  "mainBinaryName": "nyanpasu-e2e-test-only",
+  "version": "2.0.0",
+  "bundle": {
+    "publisher": "Nyanpasu E2E Tests",
+    "icon": ["test.ico"],
+    "licenseFile": "license.txt",
+    "externalBin": ["sidecar/nyanpasu-e2e-helper"],
+    "resources": ["resources/"],
+    "windows": {
+      "allowDowngrades": true,
+      "nsis": {"installMode": "currentUser"},
+      "webviewInstallMode": {"type": "fixedRuntime", "path": "WebView2"}
+    }
+  }
+}

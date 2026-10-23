@@ -1,0 +1,10 @@
+# Runtime substitutes a unique test-product suffix in all identities and paths.
+[processes]
+names = ['nyanpasu-e2e-test-only.exe', 'nyanpasu-e2e-helper.exe']
+
+[app-data]
+dirs = ['{AppData}/nyanpasu-e2e-test-only', '{LocalAppData}/nyanpasu-e2e-test-only']
+
+[integrations]
+run-value = 'Nyanpasu E2E Test Only'
+protocols = ['nyanpasu-e2e-test-only']

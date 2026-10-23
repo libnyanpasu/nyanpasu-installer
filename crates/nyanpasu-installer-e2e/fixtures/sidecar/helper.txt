@@ -1,0 +1,2 @@
+Test-only sidecar contents; copied to sidecar/nyanpasu-e2e-helper-<triple>.exe.
+Not executed by any scenario.

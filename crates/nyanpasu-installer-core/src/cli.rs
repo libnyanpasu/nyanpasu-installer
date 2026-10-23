@@ -24,6 +24,8 @@ pub struct Args {
     pub update: bool,
     pub relaunch: bool,
     pub no_shortcuts: bool,
+    /// Explicit opt-in to configured app-data deletion during uninstall.
+    pub delete_app_data: bool,
     pub app_args: String,
     pub directory: Option<PathBuf>,
     pub scope: Option<Scope>,
@@ -99,6 +101,7 @@ impl Args {
                 "/UPDATE" => args.update = true,
                 "/R" => args.relaunch = true,
                 "/NS" => args.no_shortcuts = true,
+                "/DELETEAPPDATA" => args.delete_app_data = true,
                 "/CURRENTUSER" => args.scope = Some(Scope::CurrentUser),
                 "/ALLUSERS" => args.scope = Some(Scope::AllUsers),
                 "/ARGS" => {
@@ -200,6 +203,8 @@ mod tests {
 
     #[test]
     fn switches_directory_and_internal_copy() {
+        assert!(Args::parse("/S /deleteappdata").unwrap().delete_app_data);
+        assert!(!Args::parse("/S").unwrap().delete_app_data);
         let args =
             Args::parse(r"/s /p /r /update /ns /allusers /currentuser /D=C:\Test Product").unwrap();
         assert_eq!(args.ui, UiMode::Silent);
@@ -226,7 +231,8 @@ mod tests {
 
     #[test]
     fn elevated_round_trip_preserves_every_choice() {
-        let args = Args::parse(r#"/P /UPDATE /R /ARGS "a b" "/x" /CUSTOM foo"#).unwrap();
+        let args =
+            Args::parse(r#"/P /UPDATE /R /DELETEAPPDATA /ARGS "a b" "/x" /CUSTOM foo"#).unwrap();
         let choices = Choices {
             scope: Scope::AllUsers,
             directory: "C:/測試 dir/".into(),

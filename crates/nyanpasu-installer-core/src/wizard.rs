@@ -162,7 +162,7 @@ impl Wizard {
                 Maintenance::Overwrite
             },
             desktop_shortcut: !args.update && !args.no_shortcuts,
-            remove_data: false,
+            remove_data: workflow == Workflow::Uninstall && args.delete_app_data,
             launch_after: if args.ui == UiMode::Interactive {
                 true
             } else {
@@ -583,6 +583,22 @@ mod tests {
             Workflow::Setup,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn data_deletion_switch_only_applies_to_uninstall() {
+        for workflow in [Workflow::Setup, Workflow::Uninstall] {
+            let sample = sample();
+            let wizard = Wizard::new(
+                Args::parse("/S /DELETEAPPDATA").unwrap(),
+                sample.existing,
+                sample.manifest,
+                sample.defaults,
+                workflow,
+            )
+            .unwrap();
+            assert_eq!(wizard.choices.remove_data, workflow == Workflow::Uninstall);
+        }
     }
 
     #[test]

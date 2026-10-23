@@ -1,0 +1,25 @@
+[package]
+name = 'nyanpasu-installer-e2e'
+version = '0.1.0'
+publish = false
+repository.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nyanpasu-bundler = { path = '../nyanpasu-bundler' }
+nyanpasu-installer-core = { path = '../nyanpasu-installer-core' }
+nyanpasu-installer-format = { path = '../nyanpasu-installer-format' }
+tempfile.workspace = true
+sha2.workspace = true
+
+[[bin]]
+name = 'nyanpasu-e2e-fake-app'
+path = 'fixtures/fake-app.rs'
+
+[[bin]]
+name = 'prepare-sandbox'
+path = 'src/bin/prepare-sandbox.rs'

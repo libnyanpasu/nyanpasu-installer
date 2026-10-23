@@ -11,6 +11,10 @@ the temporary child and deletes only its executable and empty temporary director
 This avoids the administrator requirement of delete-on-reboot. Elevation itself stays
 in core; the GUI hides while `Snapshot::elevating` and forwards the child's exact code.
 
+Silent uninstall keeps application data by default. Pass `/S /DELETEAPPDATA` to
+opt into the record's configured app-data cleanup; `/DELETEAPPDATA` is ignored by
+setup. See [the E2E guide](../../docs/testing.md) for isolated test-product runs.
+
 The executable embeds only the application manifest and payload locator. Product icon
 and version resources are added by the bundler. Both Windows MSVC targets use static
 CRT and the workspace size-oriented release profile.
