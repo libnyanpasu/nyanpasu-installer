@@ -1241,8 +1241,13 @@ fn wizard_maintenance_versions_and_downgrade_policy() {
                 wizard.next().unwrap();
                 assert_eq!(Plan::from_wizard(&wizard).mode, Mode::Uninstall);
             } else {
-                wizard.choose_maintenance(Maintenance::Overwrite).unwrap();
-                assert_eq!(wizard.next().is_ok(), allow || version != "3.0.0");
+                let overwrite = allow || version != "3.0.0";
+                assert_eq!(
+                    wizard.choose_maintenance(Maintenance::Overwrite).is_ok(),
+                    overwrite
+                );
+                wizard.next().unwrap();
+                assert_eq!(wizard.screen(), Screen::Progress);
             }
         }
     }
@@ -1323,6 +1328,29 @@ fn wizard_automatic_modes_scope_elevation_and_downgrade() {
             assert_eq!(wizard.failure(), Some(FailureKind::DowngradeDenied));
         }
     }
+}
+
+#[test]
+fn refused_interactive_downgrade_offers_only_uninstall_first() {
+    let (_, mut plan) = World::upgrade();
+    plan.existing.as_mut().unwrap().version = "3.0.0".parse().unwrap();
+    plan.manifest.allow_downgrades = false;
+    let mut wizard = Wizard::new(
+        Args::default(),
+        plan.existing,
+        plan.manifest,
+        defaults(),
+        Workflow::Setup,
+    )
+    .unwrap();
+    assert_eq!(wizard.screen(), Screen::Welcome);
+    assert!(!wizard.overwrite_allowed());
+    assert_eq!(wizard.choices().maintenance, Maintenance::UninstallFirst);
+    wizard.quick_install().unwrap();
+    assert_eq!(wizard.screen(), Screen::Maintenance);
+    assert!(wizard.choose_maintenance(Maintenance::Overwrite).is_err());
+    wizard.next().unwrap();
+    assert_eq!(wizard.screen(), Screen::Progress);
 }
 
 #[test]

@@ -461,8 +461,10 @@ impl State {
             })
             .collect();
         self.view.maintenance_choices = Maintenance::iter()
-            .filter(|c| {
-                *c != Maintenance::Uninstall || self.view.relation == Some(VersionRelation::Same)
+            .filter(|c| match c {
+                Maintenance::Overwrite => self.wizard.overwrite_allowed(),
+                Maintenance::UninstallFirst => true,
+                Maintenance::Uninstall => self.view.relation == Some(VersionRelation::Same),
             })
             .collect();
         self.view.can_close = !self.view.busy;

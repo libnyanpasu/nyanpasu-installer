@@ -203,9 +203,14 @@ impl Wizard {
             failure: None,
             unwritable: false,
         };
-        if wizard.downgrade_denied() && wizard.args.ui != UiMode::Interactive {
-            wizard.screen = Screen::Failed;
-            wizard.failure = Some(FailureKind::DowngradeDenied);
+        if wizard.downgrade_denied() {
+            if wizard.args.ui == UiMode::Interactive {
+                // As in the NSIS template: a refused downgrade may still uninstall first.
+                wizard.choices.maintenance = Maintenance::UninstallFirst;
+            } else {
+                wizard.screen = Screen::Failed;
+                wizard.failure = Some(FailureKind::DowngradeDenied);
+            }
         }
         Ok(wizard)
     }
@@ -320,12 +325,16 @@ impl Wizard {
             Screen::Progress
         }
     }
-    fn downgrade_denied(&self) -> bool {
-        self.choices.maintenance != Maintenance::Uninstall
-            && !self.manifest.allow_downgrades
-            && self.existing.as_ref().is_some_and(|e| {
+    /// Whether installing over the existing version in place is permitted.
+    pub fn overwrite_allowed(&self) -> bool {
+        self.manifest.allow_downgrades
+            || !self.existing.as_ref().is_some_and(|e| {
                 compare(&e.version, &self.manifest.product.version) == VersionRelation::Downgrade
             })
+    }
+
+    fn downgrade_denied(&self) -> bool {
+        self.choices.maintenance == Maintenance::Overwrite && !self.overwrite_allowed()
     }
 
     /// Welcome's customize action.
@@ -431,6 +440,9 @@ impl Wizard {
                 compare(&e.version, &self.manifest.product.version) == VersionRelation::Same
             })
         {
+            return Err(Error::Maintenance { choice });
+        }
+        if choice == Maintenance::Overwrite && !self.overwrite_allowed() {
             return Err(Error::Maintenance { choice });
         }
         self.choices.maintenance = choice;
