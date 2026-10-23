@@ -266,3 +266,12 @@ msgstr "이 작업을 수행할 수 없습니다: {}"
 
 msgid "View license"
 msgstr "라이선스 보기"
+
+msgid "Administrator permission declined"
+msgstr "관리자 권한이 거부되었습니다"
+
+msgid "Continue uninstalling without removing these service or machine integrations?"
+msgstr "이 서비스 또는 시스템 통합을 제거하지 않고 제거를 계속하시겠습니까?"
+
+msgid "Continue uninstalling"
+msgstr "제거 계속"

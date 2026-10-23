@@ -43,3 +43,6 @@ pub fn attach_console() {
         let _ = windows::Win32::System::Console::AttachConsole(u32::MAX);
     }
 }
+
+mod system_state;
+pub use system_state::hidden_task;

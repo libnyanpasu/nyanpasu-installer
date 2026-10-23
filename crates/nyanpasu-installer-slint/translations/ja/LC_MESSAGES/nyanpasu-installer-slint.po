@@ -266,3 +266,12 @@ msgstr "操作を実行できませんでした: {}"
 
 msgid "View license"
 msgstr "ライセンスを表示"
+
+msgid "Administrator permission declined"
+msgstr "管理者権限が拒否されました"
+
+msgid "Continue uninstalling without removing these service or machine integrations?"
+msgstr "これらのサービスやシステム連携を削除せずにアンインストールを続行しますか？"
+
+msgid "Continue uninstalling"
+msgstr "アンインストールを続行"

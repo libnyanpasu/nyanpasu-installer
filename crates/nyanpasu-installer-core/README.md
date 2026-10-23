@@ -93,18 +93,23 @@ errors remain diagnostic strings. The log appends to
 - Languages map to NSIS numeric IDs (1033, 1041, 1042, 1049, 2052, 1028). Unknown
   input maps to English/1033, including private continuations and system defaults.
 - Record version is **2**, carrying complete product identity, actual scope, all
-  InstallerOptions, and installed paths. Payload/locator version is also **2**
-  because adding integrations changes the postcard header. Earlier/unknown layouts
+  InstallerOptions, and installed paths. Payload/locator version is **3**
+  because system-state options change the postcard header. Earlier/unknown layouts
   are rejected. Corrupt existing records warn and use the current known NSIS file
   set plus old main binary and uninstall.exe. That shared helper lives in format.
   Corrupt records use a distinct KnownFiles takeover mode, so uninstall-first
   never invokes our bare stub as a legacy NSIS uninstaller.
   Files from historical configurations that are no longer known remain untouched.
-- StopCoreViaService runs at StopApp and BeforeUninstall, warning on failure.
-  RemoveService uses one elevated Windows PowerShell process for `uninstall` and
-  directory cleanup, with literal escaped arguments and an absolute system executable
-  path. Exit 0/100/102 succeeds; other results warn. No entire CurrentUser uninstall
-  is elevated for service removal. Service/data paths come only from configuration.
+- GracefulStop sends the bounded session-end handshake before StopCoreViaService
+  and StopProcesses. Updates let the app restore its own proxy.
+- BeforeUninstall detects privileged work and dispatches one typed batch through
+  the same stub with `runas`. No PowerShell service helper remains. SCM reconciles
+  service removal even if the executable is missing. Cancellation prompts only in
+  interactive mode; passive/silent uninstall warns and continues.
+- User proxy, integration and data cleanup runs through the user-task mode when an
+  unelevated Explorer token exists; UAC-off desktops run it locally. Proxy and URL
+  protocol ownership is checked immediately before mutation. AppDir targets are
+  logged and preserved. See `system_state` and design §4.4.
 - `[integrations] run-value` and `protocols` flow from TOML through the payload and
   record. Omitted integrations do nothing. Protocol names are validated as URI schemes.
 - Plugins' Context exposes effect ports/events/prompts only. Payload and record

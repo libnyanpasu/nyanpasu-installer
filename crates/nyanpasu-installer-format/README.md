@@ -1,4 +1,4 @@
-# Installer format, version 2
+# Installer format, payload version 3
 
 The crate is portable and performs no filesystem or Windows API operations.
 Consumers supply `Read`/`Write` streams and extraction destinations through their
@@ -13,7 +13,7 @@ and reference it with `std::hint::black_box(&PAYLOAD_LOCATOR)`. The macro emits 
 | 0 | 8-byte distinctive magic |
 | 8 | little-endian u64 payload offset |
 | 16 | little-endian u64 compressed payload length |
-| 24 | little-endian u16 format version (2) |
+| 24 | little-endian u16 format version (3) |
 | 26 | little-endian u16 flags (0) |
 | 28 | 20 reserved zero bytes |
 
@@ -43,3 +43,9 @@ paths, including case collisions and file/directory conflicts. `from_manifest`
 takes the actual scope and records full product identity/options plus installed entries only; `KnownNsisFileSet::paths` accepts the consumer's resolved
 main/sidecar/resource/fixed-runtime file set and adds `uninstall.exe`. The engine
 owns creation and removal of the record file itself.
+
+JSON records remain version 2 with defaulted optional cleanup fields. A configured
+service now requires its SCM `name`; pre-release records containing a service without
+that name are rejected and must be regenerated. Payload version 3 adds graceful
+process shutdown, proxy ownership, the SCM service name and AppDir pointer. Repack
+with a matching version-3 stub; the postcard layout is not backward compatible.

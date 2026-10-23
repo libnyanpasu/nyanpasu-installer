@@ -184,6 +184,7 @@ fn nsis_update(case: &Fixture, raw: &str, forwarded: &[&str]) {
     );
     assert_eq!(record(case).product_version, "2.0.0");
     assert!(case.has_run_value());
+    assert!(case.has_approved_value());
     assert!(
         WindowsRegistry
             .read_key(Hive::CurrentUser, &case.protocol_key())
@@ -233,6 +234,7 @@ fn recorded_update(case: &Fixture) {
     );
     assert_eq!(record(case).product_version, "2.0.0");
     assert!(case.has_run_value());
+    assert!(case.has_approved_value());
     for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
         assert_eq!(
             case.link(location).unwrap().app_user_model_id,
@@ -248,6 +250,20 @@ fn uninstall(case: &Fixture, delete_data: bool) {
     for path in &case.data {
         write(path.join("user-settings.json"), b"test data");
     }
+    write(
+        case.path("custom-data/keep.txt"),
+        b"custom data is not recursively deleted",
+    );
+    WindowsRegistry
+        .write_key(
+            Hive::CurrentUser,
+            &case.pointer_key(),
+            Some(&Key::from([(
+                "AppDir".into(),
+                Value::String(case.path("custom-data").display().to_string()),
+            )])),
+        )
+        .unwrap();
     case.seed_integrations();
     case.uninstall(delete_data);
     for file in owned {
@@ -258,6 +274,15 @@ fn uninstall(case: &Fixture, delete_data: bool) {
         b"keep"
     );
     assert!(!case.has_run_value());
+    assert!(!case.has_approved_value());
+    assert_eq!(
+        WindowsRegistry
+            .read_key(Hive::CurrentUser, &case.pointer_key())
+            .unwrap()
+            .is_none(),
+        delete_data
+    );
+    assert!(case.path("custom-data/keep.txt").exists());
     assert!(
         WindowsRegistry
             .read_key(Hive::CurrentUser, &case.protocol_key())

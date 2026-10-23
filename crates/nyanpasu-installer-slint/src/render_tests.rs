@@ -240,7 +240,17 @@ fn cases() -> Vec<(String, Snapshot)> {
             names: vec!["Example Test.exe".into(), "example-core.exe".into()],
         },
     });
-    cases.push(("progress-prompt".into(), prompt));
+    cases.push(("progress-prompt".into(), prompt.clone()));
+    prompt.pending_prompt = Some(PendingPrompt {
+        id: 5,
+        prompt: Prompt::PrivilegedCleanupDeclined {
+            items: vec![
+                "example-service".into(),
+                "HKLM/StartupApproved: Example Test".into(),
+            ],
+        },
+    });
+    cases.push(("progress-elevation-declined".into(), prompt));
     cases.push(("progress-log".into(), progress.clone()));
     let mut waiting = progress.clone();
     waiting.detail = Detail::WaitingForApp {

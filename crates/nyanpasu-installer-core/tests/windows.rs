@@ -70,6 +70,13 @@ fn registry_values_round_trip_and_removal_in_throwaway_hkcu_key() {
     let values: Key = [
         ("".into(), Value::String("test default".into())),
         ("Count".into(), Value::Dword(123)),
+        (
+            "Binary".into(),
+            Value::Raw {
+                kind: 3,
+                bytes: vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            },
+        ),
         ("日本語".into(), Value::String("測試".into())),
     ]
     .into();

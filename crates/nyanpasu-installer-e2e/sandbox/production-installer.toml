@@ -1,0 +1,22 @@
+# Real identity. Packaging input only; NEVER execute the result on the host.
+[processes]
+names = ['Clash Nyanpasu.exe', 'clash.exe', 'clash-rs.exe', 'clash-rs-alpha.exe', 'mihomo.exe', 'mihomo-alpha.exe', 'meow.exe', 'meow-alpha.exe']
+graceful = ['Clash Nyanpasu.exe']
+graceful-timeout-ms = 10000
+
+[system-proxy]
+servers = ['127.0.0.1:*']
+pac-url-prefixes = []
+
+[service]
+name = 'moe.elaina.nyanpasu-service'
+path = '{ProgramData}/nyanpasu-service/data/nyanpasu-service.exe'
+data-dir = '{ProgramData}/nyanpasu-service'
+
+[app-data]
+dirs = ['{AppData}/moe.elaina.clash.nyanpasu', '{LocalAppData}/moe.elaina.clash.nyanpasu', '{AppData}/Clash Nyanpasu', '{LocalAppData}/Clash Nyanpasu']
+dir-pointer = { key = 'Software\Clash Nyanpasu', value = 'AppDir' }
+
+[integrations]
+run-value = 'Clash Nyanpasu'
+protocols = ['clash', 'clash-nyanpasu']

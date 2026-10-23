@@ -133,6 +133,11 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
                     })
                     .collect::<Vec<_>>(),
             )));
+            w.set_prompt_privileged(
+                s.pending_prompt
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.prompt, Prompt::PrivilegedCleanupDeclined { .. })),
+            );
             w.set_prompt_visible(s.pending_prompt.is_some());
             w.set_prompt_id(
                 s.pending_prompt
@@ -145,6 +150,7 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
                 s.pending_prompt
                     .as_ref()
                     .map(|p| match &p.prompt {
+                        Prompt::PrivilegedCleanupDeclined { items } => items.join("\n"),
                         Prompt::ProcessesRunning { names } => names
                             .iter()
                             .map(|name| text.invoke_process(name.as_str().into()).to_string())
@@ -260,6 +266,7 @@ fn log_text(t: &ui::Texts<'_>, line: &LogLine) -> String {
                 technical.as_str().into(),
             )
             .to_string(),
+        LogLine::Event(Event::SystemTask { task, outcome }) => format!("{task}: {outcome}"),
         LogLine::Event(Event::UnknownOption(option)) => {
             t.invoke_unknown(option.as_str().into()).to_string()
         }

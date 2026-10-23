@@ -19,6 +19,14 @@ The executable embeds only the application manifest and payload locator. Product
 and version resources are added by the bundler. Both Windows MSVC targets use static
 CRT and the workspace size-oriented release profile.
 
+Before ordinary startup, the stub recognizes private `--nyanpasu-elevated-task`
+and `--nyanpasu-user-task` modes. Core supplies a hex-encoded typed JSON request
+and a pre-created result file; these modes do not load a payload, show the wizard,
+or perform uninstall self-copy. They execute only the appropriate task context and
+return per-task outcomes plus an exit code. Per-user installation never elevates
+the whole session. The ordinary uninstall self-copy cleanup remains separate from
+the same-executable privileged teardown.
+
 ## Verification
 
 From the repository root in PowerShell:

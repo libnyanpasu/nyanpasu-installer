@@ -97,7 +97,8 @@ pub fn run_elevated(executable: &Path, raw_arguments: &str) -> io::Result<i32> {
         ..Default::default()
     };
     unsafe {
-        ShellExecuteExW(&mut info).map_err(io::Error::other)?;
+        ShellExecuteExW(&mut info)
+            .map_err(|e| io::Error::from_raw_os_error((e.code().0 as u32 & 0xffff) as i32))?;
         let process = OwnedHandle(info.hProcess);
         if process.0.is_invalid() {
             return Err(io::Error::other("elevation returned no process handle"));
@@ -216,12 +217,27 @@ impl Commands for WindowsCommands {
                 &join_args(&arguments.iter().map(|s| (*s).into()).collect::<Vec<_>>()),
             );
         }
-        Ok(Command::new(executable)
+        let mut child = Command::new(executable)
             .args(arguments)
             .creation_flags(0x08000000)
-            .status()?
-            .code()
-            .unwrap_or(1))
+            .spawn()?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status.code().unwrap_or(1));
+            }
+            if std::time::Instant::now() >= deadline {
+                // Only the helper we started is killed. Teardown can then use SCM
+                // even when a broken service binary or loader dialog never exits.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("helper {} timed out", executable.display()),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
     fn legacy_uninstall(&mut self, executable: &Path, directory: &Path) -> io::Result<i32> {
         Ok(Command::new(executable)
@@ -238,36 +254,80 @@ impl Commands for WindowsCommands {
     ) -> io::Result<()> {
         spawn_unelevated(executable, raw_arguments, directory).map(|_| ())
     }
-    fn remove_service(&mut self, executable: &Path, data_dir: &Path) -> io::Result<i32> {
-        super::WindowsFs::reject_reparse(data_dir)?;
-        let literal = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "''"));
-        // The script and both paths are literal arguments. One elevated process owns
-        // uninstall AND cleanup, even when the service executable returns failure.
-        let script = format!(
-            "$ErrorActionPreference='Stop'; $code=0; try {{ if (Test-Path -LiteralPath {exe}) {{ & {exe} uninstall; $code=$LASTEXITCODE }} }} catch {{ $code=1 }}; try {{ if (Test-Path -LiteralPath {data}) {{ Remove-Item -LiteralPath {data} -Recurse -Force }} }} catch {{ $code=1 }}; exit $code",
-            exe = literal(executable),
-            data = literal(data_dir)
-        );
-        let mut system = vec![0u16; 32768];
-        let len = unsafe {
-            windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut system))
-        } as usize;
-        if len == 0 || len >= system.len() {
+    fn task_pending(&mut self, task: &crate::system_state::Task) -> io::Result<bool> {
+        crate::system_state::pending(task, &mut super::system_state::WindowsState)
+    }
+    fn tasks(
+        &mut self,
+        tasks: &[crate::system_state::Task],
+        context: crate::system_state::TaskContext,
+    ) -> io::Result<crate::system_state::BatchOutcome> {
+        super::system_state::run_tasks(tasks, context)
+    }
+}
+
+/// UAC-off desktops have an elevated Explorer token; those user tasks run locally.
+pub(crate) fn has_unelevated_shell() -> io::Result<bool> {
+    unsafe {
+        let shell = GetShellWindow();
+        if shell.is_invalid() {
+            return Err(io::Error::other("no interactive shell token"));
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(shell, Some(&mut pid));
+        let process = OwnedHandle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?);
+        let mut token = HANDLE::default();
+        OpenProcessToken(process.0, TOKEN_QUERY, &mut token)?;
+        let token = OwnedHandle(token);
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut len = 0;
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some(std::ptr::from_mut(&mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )?;
+        Ok(elevation.TokenIsElevated == 0)
+    }
+}
+
+/// SID of the interactive shell, which can differ from an over-the-shoulder
+/// administrator's account. Only used to grant access to a private task copy.
+pub(crate) fn shell_user_sid() -> io::Result<String> {
+    use windows::Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        Security::{Authorization::ConvertSidToStringSidW, TOKEN_USER, TokenUser},
+    };
+    unsafe {
+        let shell = GetShellWindow();
+        if shell.is_invalid() {
+            return Err(io::Error::other("no interactive shell token"));
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(shell, Some(&mut pid));
+        let process = OwnedHandle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?);
+        let mut token = HANDLE::default();
+        OpenProcessToken(process.0, TOKEN_QUERY, &mut token)?;
+        let token = OwnedHandle(token);
+        let mut len = 0;
+        let _ = GetTokenInformation(token.0, TokenUser, None, 0, &mut len);
+        if len == 0 {
             return Err(io::Error::last_os_error());
         }
-        let powershell = std::path::PathBuf::from(String::from_utf16_lossy(&system[..len]))
-            .join("WindowsPowerShell/v1.0/powershell.exe");
-        self.run(
-            &powershell,
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                &script,
-            ],
-            RunAs::Elevated,
-        )
+        let mut buffer = vec![0usize; (len as usize).div_ceil(size_of::<usize>())];
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            len,
+            &mut len,
+        )?;
+        let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
+        let mut sid = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut sid)?;
+        let result = sid.to_string().map_err(io::Error::other);
+        let _ = LocalFree(Some(HLOCAL(sid.0.cast())));
+        result
     }
 }

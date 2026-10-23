@@ -44,6 +44,10 @@ pub enum Event {
         technical: String,
     },
     UnknownOption(String),
+    SystemTask {
+        task: String,
+        outcome: String,
+    },
 }
 
 /// Event delivery and cooperative cancellation. No clock is needed in the engine.
@@ -56,12 +60,14 @@ pub trait Events {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Prompt {
     ProcessesRunning { names: Vec<String> },
+    PrivilegedCleanupDeclined { items: Vec<String> },
 }
 
 /// Explicit permission to terminate the listed processes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Terminate,
+    Continue,
     Cancel,
 }
 

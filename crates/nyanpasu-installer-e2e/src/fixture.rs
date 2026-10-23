@@ -19,6 +19,8 @@ use std::{
 use tempfile::TempDir;
 
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub const APPROVED_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 pub const TARGET: &str = "x86_64-pc-windows-msvc";
 
 pub fn workspace() -> PathBuf {
@@ -264,6 +266,22 @@ impl Fixture {
         assert_eq!(record.scope, Scope::CurrentUser);
         assert!(record.installer.service.is_none());
         assert!(
+            record.installer.system_proxy.servers.is_empty()
+                && record.installer.system_proxy.pac_url_prefixes.is_empty()
+        );
+        assert!(
+            record
+                .installer
+                .processes
+                .graceful
+                .iter()
+                .all(|name| name.starts_with("nyanpasu-e2e-"))
+        );
+        assert_eq!(
+            record.installer.app_data.dir_pointer.as_ref().unwrap().key,
+            self.pointer_key()
+        );
+        assert!(
             record
                 .installer
                 .processes
@@ -336,6 +354,17 @@ impl Fixture {
             .read_shortcut(Scope::CurrentUser, location, &self.name)
             .unwrap()
     }
+    pub fn pointer_key(&self) -> String {
+        format!(r"Software\{}", self.protocol)
+    }
+    pub fn has_approved_value(&self) -> bool {
+        Command::new("reg.exe")
+            .args(["query", &format!(r"HKCU\{APPROVED_KEY}"), "/v", &self.name])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
     pub fn seed_integrations(&self) {
         self.assert_safe();
         // Set only our value: never read/replace the shared Run key or its other values.
@@ -350,6 +379,24 @@ impl Fixture {
                     "REG_SZ",
                     "/d",
                     "test-only",
+                    "/f"
+                ])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            Command::new("reg.exe")
+                .args([
+                    "add",
+                    &format!(r"HKCU\{APPROVED_KEY}"),
+                    "/v",
+                    &self.name,
+                    "/t",
+                    "REG_BINARY",
+                    "/d",
+                    "020000000000000000000000",
                     "/f"
                 ])
                 .output()
@@ -428,12 +475,14 @@ impl Drop for Fixture {
             self.uninstall_key(),
             self.product_key(),
             self.protocol_key(),
+            self.pointer_key(),
         ] {
             if let Err(error) = WindowsRegistry.remove_tree(Hive::CurrentUser, &path) {
                 eprintln!("cleanup {path}: {error}");
             }
         }
         let _ = WindowsRegistry.remove_value(Hive::CurrentUser, RUN_KEY, &self.name);
+        let _ = WindowsRegistry.remove_value(Hive::CurrentUser, APPROVED_KEY, &self.name);
         for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
             let _ = WindowsShell::default().write_shortcut(
                 Scope::CurrentUser,

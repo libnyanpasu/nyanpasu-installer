@@ -23,6 +23,8 @@ use crate::{command_line, image::Image, self_copy};
 
 #[derive(Debug, Snafu)]
 pub(crate) enum Error {
+    #[snafu(display("Cannot execute internal system task"))]
+    Task { source: io::Error },
     #[snafu(display("Cannot obtain the executable path"))]
     Executable { source: io::Error },
     #[snafu(display("Cannot decode the Windows command line"))]
@@ -99,6 +101,9 @@ pub(crate) fn run() -> Result<i32, Error> {
     let raw = unsafe { windows::Win32::System::Environment::GetCommandLineW().to_string() }
         .context(CommandLineSnafu)?;
     let raw = command_line::arguments(&raw);
+    if let Some(code) = nyanpasu_installer_core::windows::hidden_task(raw).context(TaskSnafu)? {
+        return Ok(code);
+    }
     let args = Args::parse(raw).context(ArgumentsSnafu)?;
     if args.ui == UiMode::Silent {
         nyanpasu_installer_core::windows::attach_console();

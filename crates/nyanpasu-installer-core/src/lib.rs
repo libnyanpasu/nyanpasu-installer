@@ -25,3 +25,5 @@ pub use events::{Answer, Detail, Event, Prompt, StepKind};
 pub use model::{Choices, Maintenance, Scope};
 pub use session::{Failure, LogLine, PendingPrompt, PrimaryAction, Step, StepState, Update};
 pub use wizard::{Action, FailureKind, Screen};
+
+pub mod system_state;

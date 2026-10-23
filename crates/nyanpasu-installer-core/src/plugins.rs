@@ -20,6 +20,12 @@ use crate::{
 
 /// Process operations must enforce scope: CurrentUser means current user session only.
 pub trait Processes: Send {
+    fn graceful_stop(
+        &mut self,
+        names: &[String],
+        scope: Scope,
+        timeout: Duration,
+    ) -> io::Result<bool>;
     fn wait_for_exit(
         &mut self,
         executable: &Path,
@@ -42,8 +48,13 @@ pub enum RunAs {
 /// Helper process and unelevated app launch. The legacy NSIS command receives its
 /// raw `_?=` suffix without re-quoting it as an ordinary argv element.
 pub trait Commands: Send {
-    /// One elevated helper must run uninstall and cleanup in the same process.
-    fn remove_service(&mut self, executable: &Path, data_dir: &Path) -> io::Result<i32>;
+    /// Read-only detection must precede any UAC request.
+    fn task_pending(&mut self, task: &crate::system_state::Task) -> io::Result<bool>;
+    fn tasks(
+        &mut self,
+        tasks: &[crate::system_state::Task],
+        context: crate::system_state::TaskContext,
+    ) -> io::Result<crate::system_state::BatchOutcome>;
 
     fn run(&mut self, executable: &Path, arguments: &[&str], run_as: RunAs) -> io::Result<i32>;
     fn legacy_uninstall(&mut self, executable: &Path, directory: &Path) -> io::Result<i32>;
@@ -71,8 +82,10 @@ pub trait WebView: Send {
 /// Standard plugin registration order; all product-specific values come from Plan.
 pub fn builtins() -> Vec<Box<dyn Plugin>> {
     vec![
+        Box::new(graceful_stop::GracefulStop),
         Box::new(stop_core::StopCoreViaService),
         Box::new(stop_processes::StopProcesses),
+        Box::new(reset_proxy::ResetSystemProxy),
         Box::new(remove_service::RemoveService),
         Box::new(remove_integrations::RemoveIntegrations),
         Box::new(remove_app_data::RemoveAppData),
@@ -240,73 +253,174 @@ pub mod stop_processes {
     }
 }
 
-/// Service uninstall uses its own elevation, not an elevated per-user uninstaller.
-pub mod remove_service {
+/// Graceful session-end handshake before Restart Manager or termination.
+pub mod graceful_stop {
     use super::*;
-    use snafu::Snafu;
-    #[derive(Debug, Snafu)]
-    pub enum Error {
-        #[snafu(display("Cannot resolve service path {path}"))]
-        Resolve { path: String, source: io::Error },
-        #[snafu(display("Cannot remove service at {}", path.display()))]
-        Remove { path: PathBuf, source: io::Error },
-        #[snafu(display("Service uninstall exited with {code}"))]
-        Exit { code: i32 },
-    }
-    /// Uninstalls the optional service and attempts directory cleanup even on failure.
-    pub struct RemoveService;
-    impl Plugin for RemoveService {
+    pub struct GracefulStop;
+    impl Plugin for GracefulStop {
         fn name(&self) -> &'static str {
-            "RemoveService"
+            "GracefulStop"
         }
         fn on(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError> {
-            if phase != Phase::AfterUninstall || plan.update {
-                return Ok(());
-            }
-            let Some(service) = &plan.manifest.plugins.service else {
-                return Ok(());
-            };
-            let path = cx
-                .folders
-                .resolve(&service.path)
-                .map_err(|source| Error::Resolve {
-                    path: service.path.clone(),
-                    source,
-                })?;
-            let data = cx
-                .folders
-                .resolve(&service.data_dir)
-                .map_err(|source| Error::Resolve {
-                    path: service.data_dir.clone(),
-                    source,
-                })?;
-            let code = cx
-                .commands
-                .remove_service(&path, &data)
-                .map_err(|source| Error::Remove { path, source })?;
-            if !matches!(code, 0 | 100 | 102) {
-                warn(cx, phase, self.name(), Error::Exit { code });
+            if matches!(phase, Phase::StopApp | Phase::BeforeUninstall)
+                && !plan.manifest.plugins.graceful.is_empty()
+            {
+                let result = cx.processes.graceful_stop(
+                    &plan.manifest.plugins.graceful,
+                    plan.choices.scope,
+                    Duration::from_millis(plan.manifest.plugins.graceful_timeout_ms),
+                );
+                match result {
+                    Ok(true) => cx.events.emit(Event::SystemTask {
+                        task: self.name().into(),
+                        outcome: "session-end handshake completed".into(),
+                    }),
+                    Ok(false) => warn(
+                        cx,
+                        phase,
+                        self.name(),
+                        "graceful timeout; continuing with Restart Manager",
+                    ),
+                    Err(e) => warn(cx, phase, self.name(), e),
+                }
             }
             Ok(())
         }
     }
 }
 
-/// Removal of runtime-created autorun and URL handler registrations.
+fn run_tasks(
+    cx: &mut Context<'_>,
+    phase: Phase,
+    plugin: &'static str,
+    tasks: &[crate::system_state::Task],
+    context: crate::system_state::TaskContext,
+) -> Result<bool, PluginError> {
+    use crate::system_state::BatchOutcome;
+    if tasks.is_empty() {
+        return Ok(true);
+    }
+    match cx.commands.tasks(tasks, context) {
+        Ok(BatchOutcome::Declined) => Ok(false),
+        Ok(BatchOutcome::Completed(batch)) => {
+            for outcome in batch.outcomes {
+                match outcome.result {
+                    Ok(result) => cx.events.emit(Event::SystemTask {
+                        task: format!("{:?}", outcome.task),
+                        outcome: result,
+                    }),
+                    Err(e) => warn(cx, phase, plugin, format!("left {:?}: {e}", outcome.task)),
+                }
+            }
+            Ok(true)
+        }
+        Err(e) => {
+            warn(cx, phase, plugin, format!("left {tasks:?}: {e}"));
+            Ok(true)
+        }
+    }
+}
+
+/// One proactive UAC batch before any file deletion, including machine integrations.
+pub mod remove_service {
+    use super::*;
+    use crate::system_state::{Task, TaskContext, integration_tasks};
+    #[derive(Debug, snafu::Snafu)]
+    pub enum Error {
+        #[snafu(display("User cancelled uninstall after elevation was declined"))]
+        Declined,
+    }
+    pub struct RemoveService;
+    impl Plugin for RemoveService {
+        fn name(&self) -> &'static str {
+            "PrivilegedTeardown"
+        }
+        fn on(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError> {
+            if phase != Phase::BeforeUninstall || plan.update {
+                return Ok(());
+            }
+            let options = &plan.manifest.plugins;
+            let mut candidates = vec![];
+            if let Some(service) = &options.service {
+                candidates.push(Task::RemoveService {
+                    name: service.name.clone(),
+                    executable: cx.folders.resolve(&service.path)?,
+                    data_dir: cx.folders.resolve(&service.data_dir)?,
+                });
+            }
+            candidates.extend(integration_tasks(
+                options.run_value.as_deref(),
+                &options.protocols,
+                &plan
+                    .choices
+                    .directory
+                    .join(&plan.manifest.product.main_binary),
+                &plan.manifest.product.identifier,
+                true,
+            ));
+            let mut tasks = vec![];
+            for task in candidates {
+                match cx.commands.task_pending(&task) {
+                    Ok(true) => tasks.push(task),
+                    Ok(false) => {}
+                    Err(e) => warn(
+                        cx,
+                        phase,
+                        self.name(),
+                        format!("cannot detect {task:?}: {e}"),
+                    ),
+                }
+            }
+            if !run_tasks(cx, phase, self.name(), &tasks, TaskContext::Elevated)? {
+                let items = tasks.iter().map(Task::label).collect::<Vec<_>>();
+                warn(
+                    cx,
+                    phase,
+                    self.name(),
+                    format!("elevation declined; left {}", items.join(", ")),
+                );
+                if plan.args.ui == UiMode::Interactive
+                    && cx.prompter.ask(Prompt::PrivilegedCleanupDeclined { items })
+                        == Answer::Cancel
+                {
+                    return Err(Box::new(Error::Declined));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+pub mod reset_proxy {
+    use super::*;
+    use crate::system_state::{Task, TaskContext};
+    pub struct ResetSystemProxy;
+    impl Plugin for ResetSystemProxy {
+        fn name(&self) -> &'static str {
+            "ResetSystemProxy"
+        }
+        fn on(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError> {
+            let options = &plan.manifest.plugins.system_proxy;
+            if phase == Phase::BeforeUninstall
+                && !plan.update
+                && (!options.servers.is_empty() || !options.pac_url_prefixes.is_empty())
+            {
+                run_tasks(
+                    cx,
+                    phase,
+                    self.name(),
+                    &[Task::ResetProxy(options.clone())],
+                    TaskContext::User,
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
 pub mod remove_integrations {
     use super::*;
-    use crate::detect::Hive;
-    use snafu::Snafu;
-    #[derive(Debug, Snafu)]
-    pub enum Error {
-        #[snafu(display("Cannot remove integration {hive:?}\\{path}"))]
-        Remove {
-            hive: Hive,
-            path: String,
-            source: io::Error,
-        },
-    }
-    /// Uses the supplied product name and protocol set; no real product identity is embedded.
+    use crate::system_state::{TaskContext, integration_tasks};
     pub struct RemoveIntegrations;
     impl Plugin for RemoveIntegrations {
         fn name(&self) -> &'static str {
@@ -316,99 +430,44 @@ pub mod remove_integrations {
             if phase != Phase::AfterUninstall || plan.update {
                 return Ok(());
             }
-            let path = r"Software\Microsoft\Windows\CurrentVersion\Run";
-            if let Some(run_value) = &plan.manifest.plugins.run_value {
-                for hive in [Hive::CurrentUser, Hive::LocalMachine32] {
-                    if let Err(source) = cx.registry.remove_value(hive, path, run_value) {
-                        warn(
-                            cx,
-                            phase,
-                            self.name(),
-                            Error::Remove {
-                                hive,
-                                path: path.into(),
-                                source,
-                            },
-                        );
-                    }
-                }
-            }
-            for protocol in &plan.manifest.plugins.protocols {
-                for (hive, path) in [
-                    (Hive::CurrentUser, format!(r"Software\Classes\{protocol}")),
-                    (Hive::ClassesRoot, protocol.clone()),
-                ] {
-                    if let Err(source) = cx.registry.remove_tree(hive, &path) {
-                        warn(cx, phase, self.name(), Error::Remove { hive, path, source });
-                    }
-                }
-            }
+            let options = &plan.manifest.plugins;
+            let tasks = integration_tasks(
+                options.run_value.as_deref(),
+                &options.protocols,
+                &plan
+                    .choices
+                    .directory
+                    .join(&plan.manifest.product.main_binary),
+                &plan.manifest.product.identifier,
+                false,
+            );
+            run_tasks(cx, phase, self.name(), &tasks, TaskContext::User)?;
             Ok(())
         }
     }
 }
 
-/// Opt-in application data deletion.
 pub mod remove_app_data {
     use super::*;
-    use crate::detect::{Hive, product_key};
-    use snafu::Snafu;
-    #[derive(Debug, Snafu)]
-    pub enum Error {
-        #[snafu(display("Cannot resolve app-data path {path}"))]
-        Resolve { path: String, source: io::Error },
-        #[snafu(display("Cannot remove app-data directory {}", path.display()))]
-        Remove { path: PathBuf, source: io::Error },
-        #[snafu(display("Cannot remove preferences {hive:?}\\{path}"))]
-        Preferences {
-            hive: Hive,
-            path: String,
-            source: io::Error,
-        },
-    }
-    /// Attempts every configured directory, preserving data in update mode.
+    use crate::system_state::{Task, TaskContext};
     pub struct RemoveAppData;
     impl Plugin for RemoveAppData {
         fn name(&self) -> &'static str {
             "RemoveAppData"
         }
         fn on(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError> {
-            if phase != Phase::AfterUninstall || plan.update || !plan.choices.remove_data {
-                return Ok(());
-            }
-            for template in &plan.manifest.plugins.app_data {
-                let result = cx
-                    .folders
-                    .resolve(template)
-                    .map_err(|source| Error::Resolve {
-                        path: template.clone(),
-                        source,
-                    })
-                    .and_then(|path| {
-                        cx.fs
-                            .remove_tree(&path)
-                            .map_err(|source| Error::Remove { path, source })
-                    });
-                if let Err(error) = result {
-                    warn(cx, phase, self.name(), error);
-                }
-            }
-            let path = product_key(&plan.manifest.product);
-            let mut hives = vec![Hive::CurrentUser, plan.choices.scope.into()];
-            hives.dedup();
-            for hive in hives {
-                if let Err(source) = cx.registry.remove_tree(hive, &path) {
-                    warn(
-                        cx,
-                        phase,
-                        self.name(),
-                        Error::Preferences {
-                            hive,
-                            path: path.clone(),
-                            source,
-                        },
-                    );
-                }
+            if phase == Phase::AfterUninstall && !plan.update && plan.choices.remove_data {
+                run_tasks(
+                    cx,
+                    phase,
+                    self.name(),
+                    &[Task::RemoveUserData {
+                        dirs: plan.manifest.plugins.app_data.clone(),
+                        pointer: plan.manifest.plugins.dir_pointer.clone(),
+                        preferences: crate::detect::product_key(&plan.manifest.product),
+                    }],
+                    TaskContext::User,
+                )?;
             }
             Ok(())
         }

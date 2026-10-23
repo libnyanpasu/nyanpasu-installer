@@ -146,9 +146,7 @@ impl Registry for WindowsRegistry {
             } else if kind == REG_DWORD.0 && data.len() == 4 {
                 Value::Dword(u32::from_le_bytes(data.try_into().unwrap()))
             } else {
-                return Err(io::Error::other(format!(
-                    "unsupported registry type {kind}"
-                )));
+                Value::Raw { kind, bytes: data }
             };
             values.insert(
                 String::from_utf16(&name[..name_len as usize]).map_err(io::Error::other)?,

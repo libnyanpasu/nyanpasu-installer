@@ -266,3 +266,12 @@ msgstr "Could not perform this action: {}"
 
 msgid "View license"
 msgstr "View license"
+
+msgid "Administrator permission declined"
+msgstr "Administrator permission declined"
+
+msgid "Continue uninstalling without removing these service or machine integrations?"
+msgstr "Continue uninstalling without removing these service or machine integrations?"
+
+msgid "Continue uninstalling"
+msgstr "Continue uninstalling"

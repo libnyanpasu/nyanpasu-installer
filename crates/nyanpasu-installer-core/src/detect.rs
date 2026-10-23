@@ -12,7 +12,9 @@ use crate::{
 };
 
 /// Explicit registry views. Normal installer keys use the native 64-bit view.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Hive {
     CurrentUser,
     LocalMachine,

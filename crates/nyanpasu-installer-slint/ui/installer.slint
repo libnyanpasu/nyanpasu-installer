@@ -262,6 +262,7 @@ component Footer inherits Rectangle {
 
 // Asks the user before the installer ends processes it needs to stop.
 component Prompt inherits Rectangle {
+    in property <bool> privileged;
     in property <string> processes;
     callback cancel();
     callback confirm();
@@ -284,12 +285,12 @@ component Prompt inherits Rectangle {
                 alignment: start;
                 WarningMark { }
                 SectionTitle {
-                    text: @tr("Some programs are still running");
+                    text: root.privileged ? @tr("Administrator permission declined") : @tr("Some programs are still running");
                     vertical-alignment: center;
                 }
             }
             Text {
-                text: @tr("Setup needs to close these programs to continue.");
+                text: root.privileged ? @tr("Continue uninstalling without removing these service or machine integrations?") : @tr("Setup needs to close these programs to continue.");
                 color: Palette.foreground;
                 wrap: word-wrap;
             }
@@ -301,6 +302,7 @@ component Prompt inherits Rectangle {
                     padding: 10px;
                     Text {
                         text: root.processes;
+                        wrap: word-wrap;
                         color: Palette.foreground;
                         font-size: 12px;
                     }
@@ -314,7 +316,7 @@ component Prompt inherits Rectangle {
                     clicked => { root.cancel(); }
                 }
                 Button {
-                    text: @tr("Close and continue");
+                    text: root.privileged ? @tr("Continue uninstalling") : @tr("Close and continue");
                     primary: true;
                     clicked => { root.confirm(); }
                 }
@@ -381,6 +383,7 @@ export component InstallerWindow inherits Window {
     in-out property <bool> show-log;
     in property <string> log-text;
     in property <bool> prompt-visible;
+    in property <bool> prompt-privileged;
     in property <string> prompt-id;
     in property <string> prompt-processes;
     // Result
@@ -882,6 +885,7 @@ export component InstallerWindow inherits Window {
         TouchArea { clicked => { root.interaction-error = ""; } }
     }
     if root.prompt-visible: Prompt {
+        privileged: root.prompt-privileged;
         processes: root.prompt-processes;
         cancel => { root.prompt-answered(false); }
         confirm => { root.prompt-answered(true); }

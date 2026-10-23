@@ -568,6 +568,10 @@ mod tests {
             has_license: true,
             files: vec![],
             plugins: PluginOptions {
+                graceful: vec![],
+                graceful_timeout_ms: 10000,
+                system_proxy: Default::default(),
+                dir_pointer: None,
                 processes: vec![],
                 service: None,
                 app_data: vec![],

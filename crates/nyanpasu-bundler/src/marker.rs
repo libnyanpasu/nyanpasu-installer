@@ -7,7 +7,7 @@ const NSIS: &[u8] = b"__TAURI_BUNDLE_TYPE_VAR_NSS";
 
 /// A main binary without the updater marker must not silently be packed.
 #[derive(Debug, Snafu)]
-#[snafu(display("main binary has no __TAURI_BUNDLE_TYPE_VAR_UNK marker"))]
+#[snafu(display("main binary has neither UNK nor NSS Tauri bundle-type marker"))]
 pub struct Error;
 
 /// Replace all marker occurrences without changing binary size.
@@ -23,7 +23,7 @@ pub fn patch_bundle_type(bytes: &mut [u8]) -> Result<usize, Error> {
             offset += 1;
         }
     }
-    if count == 0 {
+    if count == 0 && !bytes.windows(NSIS.len()).any(|window| window == NSIS) {
         return Err(Error);
     }
     Ok(count)

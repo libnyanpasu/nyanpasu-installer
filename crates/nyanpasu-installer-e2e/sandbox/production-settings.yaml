@@ -1,0 +1,52 @@
+# Full application document emitted by released rc.1 in a clean Sandbox.
+_nyanpasu:
+  document: application
+  schema_revision: 1
+app_singleton_port: 0
+app_log_level: info
+core_logs:
+  shard_size_mib: 16
+  max_size_mib: 64
+  compression: preset
+language: zh-cn
+theme_mode: system
+traffic_graph: true
+enable_memory_usage: true
+lighten_animation_effects: false
+enable_service_mode: false
+enable_auto_launch: true
+enable_silent_start: true
+enable_system_proxy: true
+enable_proxy_guard: false
+system_proxy_bypass: ''
+proxy_guard_interval: 30
+theme_color: '#1867c0'
+core: mihomo
+hotkeys: []
+default_latency_test: http://www.gstatic.com/generate_204
+default_latency_timeout_ms: 5000
+enable_builtin_enhanced: true
+proxy_layout_column: 0
+max_log_files: 7
+max_log_file_size: 10
+enable_auto_check_update: false
+enable_auto_download_update: false
+release_channel: null
+update_sources:
+- nyanpasu
+- github
+tray_selector_mode: normal
+always_on_top: false
+tray_menu_mode: webview
+window_close:
+  global: destroy
+  main: inherit
+  editor: inherit
+  tray_menu: inherit
+network_statistic_widget:
+  kind: disabled
+traffic_retention: 7d
+enable_local_ip_probe: false
+enable_tray_text: false
+enable_tray_traffic: false
+use_legacy_ui: false

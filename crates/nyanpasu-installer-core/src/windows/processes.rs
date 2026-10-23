@@ -150,6 +150,113 @@ impl Restart {
     }
 }
 impl Processes for WindowsProcesses {
+    fn graceful_stop(
+        &mut self,
+        names: &[String],
+        scope: Scope,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        use windows::Win32::{
+            Foundation::{HWND, LPARAM, WPARAM},
+            UI::WindowsAndMessaging::*,
+        };
+        // Hold process handles throughout the handshake/wait to prevent PID reuse.
+        let mut targets = vec![];
+        for (pid, name) in processes()? {
+            if !permitted(pid, scope) || !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            let Ok(handle) = (unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    false,
+                    pid,
+                )
+            }) else {
+                continue;
+            };
+            let handle = Handle(handle);
+            if image(&handle)?
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))
+            {
+                targets.push((pid, handle));
+            }
+        }
+        struct Enumeration {
+            pids: Vec<u32>,
+            windows: Vec<HWND>,
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> windows::core::BOOL {
+            let enumeration = unsafe { &mut *(param.0 as *mut Enumeration) };
+            let mut pid = 0;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            }
+            if enumeration.pids.contains(&pid) {
+                enumeration.windows.push(hwnd);
+            }
+            true.into()
+        }
+        let mut enumeration = Enumeration {
+            pids: targets.iter().map(|(pid, _)| *pid).collect(),
+            windows: vec![],
+        };
+        unsafe {
+            EnumWindows(
+                Some(visit),
+                LPARAM(std::ptr::from_mut(&mut enumeration) as isize),
+            )
+            .map_err(io::Error::other)?;
+            let mut previous = HWND::default();
+            while let Ok(hwnd) = FindWindowExW(
+                Some(HWND_MESSAGE),
+                Some(previous),
+                PCWSTR::null(),
+                PCWSTR::null(),
+            ) {
+                if hwnd.is_invalid() {
+                    break;
+                }
+                let _ = visit(hwnd, LPARAM(std::ptr::from_mut(&mut enumeration) as isize));
+                previous = hwnd;
+            }
+        }
+        let start = Instant::now();
+        for message in [WM_QUERYENDSESSION, WM_ENDSESSION] {
+            for hwnd in &enumeration.windows {
+                let remaining = timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Ok(false);
+                }
+                unsafe {
+                    // A hung window must not hold the installer indefinitely.
+                    SendMessageTimeoutW(
+                        *hwnd,
+                        message,
+                        WPARAM(1),
+                        LPARAM(ENDSESSION_CLOSEAPP as isize),
+                        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                        remaining.as_millis().min(1000) as u32,
+                        None,
+                    );
+                }
+            }
+        }
+        for (_, handle) in targets {
+            let remaining = timeout
+                .saturating_sub(start.elapsed())
+                .as_millis()
+                .min(u32::MAX as u128 - 1) as u32;
+            if unsafe { WaitForSingleObject(handle.0, remaining) }
+                != windows::Win32::Foundation::WAIT_OBJECT_0
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn wait_for_exit(
         &mut self,
         executable: &Path,

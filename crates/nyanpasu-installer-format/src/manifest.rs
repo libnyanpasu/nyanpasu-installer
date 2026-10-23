@@ -81,6 +81,9 @@ pub struct InstallerOptions {
     /// Runtime-created registrations removed on ordinary uninstall.
     #[serde(default)]
     pub integrations: IntegrationOptions,
+    /// Ownership rules for default-LAN WinINet proxy cleanup.
+    #[serde(default)]
+    pub system_proxy: SystemProxyOptions,
 }
 
 /// Optional runtime integration names; absent values disable cleanup.
@@ -94,19 +97,58 @@ pub struct IntegrationOptions {
     pub protocols: Vec<String>,
 }
 
-/// StopProcesses configuration.
+/// Default-LAN proxy ownership; empty lists disable cleanup.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SystemProxyOptions {
+    /// Exact servers or a trailing `:*` wildcard for a numeric port.
+    #[serde(default)]
+    pub servers: Vec<String>,
+    /// Explicit opt-in ownership of remote PAC URLs.
+    #[serde(default)]
+    pub pac_url_prefixes: Vec<String>,
+}
+
+/// A registry pointer to custom user data. Its target is logged, never deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DirPointer {
+    pub key: String,
+    pub value: String,
+}
+
+/// StopProcesses configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct ProcessOptions {
     /// Executable file names.
     #[serde(default)]
     pub names: Vec<String>,
+    /// Processes receiving the session-end handshake before forced shutdown.
+    #[serde(default)]
+    pub graceful: Vec<String>,
+    #[serde(default = "graceful_timeout")]
+    pub graceful_timeout_ms: u64,
+}
+fn graceful_timeout() -> u64 {
+    10_000
+}
+impl Default for ProcessOptions {
+    fn default() -> Self {
+        Self {
+            names: vec![],
+            graceful: vec![],
+            graceful_timeout_ms: graceful_timeout(),
+        }
+    }
 }
 
 /// Optional service integration configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct ServiceOptions {
+    /// SCM service name, also used when the service executable is missing.
+    pub name: String,
     /// Service command executable, with Known Folder placeholders.
     pub path: String,
     /// Service data directory, with Known Folder placeholders.
@@ -115,11 +157,12 @@ pub struct ServiceOptions {
 
 /// Paths removed only when the user chooses data removal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct AppDataOptions {
     /// Directories with unresolved Known Folder placeholders.
     #[serde(default)]
     pub dirs: Vec<String>,
+    pub dir_pointer: Option<DirPointer>,
 }
 
 /// One contiguous file in the decompressed stream.
@@ -264,6 +307,34 @@ pub fn validate_identity(
             field: "run-value",
             value: value.clone(),
         });
+    }
+    if let Some(service) = &options.service
+        && (service.name.is_empty()
+            || service.name.contains(['/', '\\'])
+            || service.name.chars().any(char::is_control))
+    {
+        return Err(Error::ValidateIdentity {
+            field: "service.name",
+            value: service.name.clone(),
+        });
+    }
+    if let Some(pointer) = &options.app_data.dir_pointer {
+        let parts: Vec<_> = pointer.key.split('\\').collect();
+        if parts.len() < 2
+            || !parts[0].eq_ignore_ascii_case("Software")
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || matches!(*p, "." | ".."))
+            || pointer.key.contains('/')
+            || pointer.key.chars().any(char::is_control)
+            || pointer.value.is_empty()
+            || pointer.value.chars().any(char::is_control)
+        {
+            return Err(Error::ValidateIdentity {
+                field: "app-data.dir-pointer",
+                value: pointer.key.clone(),
+            });
+        }
     }
     for value in &options.integrations.protocols {
         if !value

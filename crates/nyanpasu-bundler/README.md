@@ -6,7 +6,7 @@ executes the app, stub, bootstrapper or sidecars. Only the explicitly configured
 executable-signing command runs. Updater signing remains an external release step.
 
 All packaging inputs are copied to private staging. The bundler patches every
-Tauri `UNK` marker in the main copy, signs sidecars then main, signs the bare stub
+Tauri `UNK` marker in the main copy (accepting already patched `NSS` release inputs), signs sidecars then main, signs the bare stub
 as `uninstall.exe`, hashes and compresses those signed files, rewrites setup PE
 resources, appends and patches the payload, signs setup, then optionally writes
 the `.nsis.zip` containing that exact setup. Failed preparation leaves no partial

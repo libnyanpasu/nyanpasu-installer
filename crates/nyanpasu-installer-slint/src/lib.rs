@@ -280,11 +280,16 @@ fn wire(view: &View, commands: &Commands) {
         if let Some(w) = weak.upgrade()
             && let Ok(id) = w.get_prompt_id().parse()
         {
+            let privileged = w.get_prompt_privileged();
             answers.send(move |c| {
                 c.answer(
                     id,
                     if yes {
-                        Answer::Terminate
+                        if privileged {
+                            Answer::Continue
+                        } else {
+                            Answer::Terminate
+                        }
                     } else {
                         Answer::Cancel
                     },

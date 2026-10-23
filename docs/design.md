@@ -150,16 +150,22 @@ pub trait Plugin {
 
 ### 4.4 内置插件（替代 NSIS 定制）
 
-| 插件                 | 阶段                               | 行为                                                                                                                                                                                                                                     | 来源                                               |
-| -------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `StopCoreViaService` | `StopApp`、`BeforeUninstall`       | 若 `%ProgramData%\nyanpasu-service\data\nyanpasu-service.exe` 存在，运行 `rpc stop-core`，失败只记录                                                                                                                                     | `installer.nsi:578-600`                            |
-| `StopProcesses`      | `StopApp`、`BeforeUninstall`       | 先用 Restart Manager 关闭锁住安装目录文件的进程（Tauri 上游做法），再按名单查找并结束剩余进程；名单补齐当前缺漏的 `clash-rs-alpha.exe`、`meow.exe`、`meow-alpha.exe`；per-user 安装只处理当前用户会话；有界面时询问，`/P`、`/S` 直接结束 | `installer.nsi:526-575`；Tauri `utils.nsh#L24-L64` |
-| `RemoveService`      | `AfterUninstall`，非更新           | `nyanpasu-service.exe uninstall`（0/100/102 视为成功），失败不中止，再删除 `%ProgramData%\nyanpasu-service`                                                                                                                              | `installer.nsi:603-635`                            |
-| `RemoveIntegrations` | `AfterUninstall`，非更新           | 删除 HKCU / HKLM(WOW6432Node) `Run\Clash Nyanpasu`、HKCU 与 HKCR 下 `clash`、`clash-nyanpasu`                                                                                                                                            | `installer.nsi:638-647`                            |
-| `RemoveAppData`      | `AfterUninstall`，非更新且用户勾选 | 删除 `%APPDATA%` / `%LOCALAPPDATA%` 下 `moe.elaina.clash.nyanpasu` 与 `Clash Nyanpasu`，以及安装器写入的 `Software\<manufacturer>\Clash Nyanpasu`                                                                                        | `installer.nsi:1060-1076`                          |
-| `WebView2`           | `BeforeInstall`，非更新            | §6.3                                                                                                                                                                                                                                     | `installer.nsi:720-810`                            |
+插件按下表顺序注册，所有产品名、进程名、注册表值、服务名与路径来自 §7.2。
 
-`RemoveService` 需要管理员权限；per-user 卸载遇到已安装的服务时，按需单独提权运行该命令，而不是让整个卸载器提权。
+| 插件 | 阶段 | 行为 |
+| --- | --- | --- |
+| `GracefulStop` | `StopApp`、`BeforeUninstall` | 对配置进程的所有顶层窗口（含隐藏窗口与 `HWND_MESSAGE` 子窗口）发送 `WM_QUERYENDSESSION`、`WM_ENDSESSION(TRUE, ENDSESSION_CLOSEAPP)`，总超时默认 10000 ms。等待退出，让应用自己还原代理；超时警告后进入原有停止路径。per-user 仅当前会话。 |
+| `StopCoreViaService` | `StopApp`、`BeforeUninstall` | 服务程序存在时运行 `rpc stop-core`，失败只记录。 |
+| `StopProcesses` | `StopApp`、`BeforeUninstall` | Restart Manager 关闭占用安装文件的进程，再按名单终止；交互询问，`/P`、`/S` 自动确认。 |
+| `ResetSystemProxy` | `BeforeUninstall`，非更新 | 在交互用户上下文读取 WinINet 默认 LAN 连接。PROXY_SERVER 的所有端点匹配配置才清除 PROXY；PAC 仅匹配显式 URL 前缀时清除。保留原有 AUTO_DETECT，不凭空增加。设 DIRECT 后发 SETTINGS_CHANGED、PROXY_SETTINGS_CHANGED、REFRESH；外部代理不动。 |
+| `RemoveService`（`PrivilegedTeardown`） | `BeforeUninstall`，非更新，删文件前 | 只读探测存在的服务、服务数据目录、HKLM 自启值与自有协议，一次提权批量清理。服务先调用 `uninstall`，再通过 SCM 确保停止、删除（程序缺失时直接 SCM）；最后删除配置的数据目录。 |
+| `RemoveIntegrations` | `AfterUninstall`，非更新 | 交互用户的 Run 与 StartupApproved\Run 两个值、自有 HKCU 协议。HKLM WOW6432Node Run 与原生 StartupApproved\Run32、HKLM\Software\Classes 协议已在前面的提权批次处理。协议仅当命令目标等于安装目录主程序，或默认值等于 `URL:<identifier>` 才删除；不使用合并视图 HKCR。 |
+| `RemoveAppData` | `AfterUninstall`，非更新且勾选删除数据 | 在用户上下文删除配置的 Known Folder 子目录与产品首选项。读取 AppDir 指针并记录自定义目录，删除指针键；绝不递归删除任意指针目标。 |
+| `WebView2` | `BeforeInstall`，非更新 | §6.3。 |
+
+**主动提权**：服务/HKLM 清理不再委托 PowerShell。stub 在读取载荷和卸载自复制前识别 `--nyanpasu-elevated-task <hex JSON>`，通过自身 `ShellExecuteExW(runas)` 执行 core 定义的类型化任务，等待退出，读取临时 JSON 的逐任务结果与退出码。没有特权工作时不弹 UAC；per-user 会话永不整体提权（M4）。UAC 拒绝时交互询问是否保留列出的服务/HKLM 项并继续，取消则中止；`/P`、`/S` 警告后继续且卸载退出码仍为 0。失败与遗留项目都写日志。
+
+会话已提权时，HKCU/代理/用户数据任务通过 `--nyanpasu-user-task` 与 Explorer 的非提权 token 执行并等待结果；UAC 关闭、Explorer 也已提权时原地执行。任务上下文由 OS token 判定，隐藏参数不代表已获权限。更新跳过所有持久状态清理；TUN 随核心停止消失，不改 UWP loopback exemptions。
 
 ## 5. 载荷、文件事务与卸载清单
 
@@ -263,33 +269,27 @@ nyanpasu-bundler pack
 产品相关、但 `tauri.conf.json` 没有的安装器选项放 clash-nyanpasu 的 `backend/tauri/installer.toml`：
 
 ```toml
-[processes]  # StopProcesses 名单
-names = [
-  'Clash Nyanpasu.exe',
-  'clash.exe',
-  'clash-rs.exe',
-  'clash-rs-alpha.exe',
-  'mihomo.exe',
-  'mihomo-alpha.exe',
-  'meow.exe',
-  'meow-alpha.exe'
-]
+[processes]
+names = ['Clash Nyanpasu.exe', 'clash.exe', 'clash-rs.exe', 'clash-rs-alpha.exe', 'mihomo.exe', 'mihomo-alpha.exe', 'meow.exe', 'meow-alpha.exe']
+graceful = ['Clash Nyanpasu.exe']
+graceful-timeout-ms = 10000
 
-[service]  # StopCoreViaService / RemoveService；整节缺省则两个插件不执行
+[system-proxy]
+servers = ['127.0.0.1:*']
+pac-url-prefixes = []
+
+[service]
+name = 'moe.elaina.nyanpasu-service'
 path = '{ProgramData}/nyanpasu-service/data/nyanpasu-service.exe'
 data-dir = '{ProgramData}/nyanpasu-service'
 
-[app-data]  # RemoveAppData：用户勾选删除数据时移除的目录
-dirs = [
-  '{AppData}/moe.elaina.clash.nyanpasu',
-  '{LocalAppData}/moe.elaina.clash.nyanpasu',
-  '{AppData}/Clash Nyanpasu',
-  '{LocalAppData}/Clash Nyanpasu'
-]
+[app-data]
+dirs = ['{AppData}/moe.elaina.clash.nyanpasu', '{LocalAppData}/moe.elaina.clash.nyanpasu', '{AppData}/Clash Nyanpasu', '{LocalAppData}/Clash Nyanpasu']
+dir-pointer = { key = 'Software\Clash Nyanpasu', value = 'AppDir' }
 
-[integrations]  # RemoveIntegrations：非更新卸载时清理
-run-value = 'Clash Nyanpasu'          # HKCU / HKLM(WOW6432Node) Run 下的值名
-protocols = ['clash', 'clash-nyanpasu']  # HKCU\Software\Classes 与 HKCR 下的协议键
+[integrations]
+run-value = 'Clash Nyanpasu'
+protocols = ['clash', 'clash-nyanpasu']
 ```
 
 插件本身编译在 stub 里；配置只决定开关与参数，写进 manifest 供运行时读取。`{ProgramData}` 等占位符在运行时按 Known Folder 解析。产品专有的路径与进程名全部来自配置，因此 E2E 可以用不同身份的测试产品在开发机上运行，而不会触及真实安装、服务或进程。

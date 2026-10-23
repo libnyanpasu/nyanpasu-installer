@@ -1,8 +1,11 @@
 # Runtime substitutes a unique test-product suffix in all identities and paths.
 [processes]
 names = ['nyanpasu-e2e-test-only.exe', 'nyanpasu-e2e-helper.exe']
+graceful = ['nyanpasu-e2e-test-only.exe']
+graceful-timeout-ms = 1000
 
 [app-data]
+dir-pointer = { key = 'Software\nyanpasu-e2e-test-only', value = 'AppDir' }
 dirs = ['{AppData}/nyanpasu-e2e-test-only', '{LocalAppData}/nyanpasu-e2e-test-only']
 
 [integrations]

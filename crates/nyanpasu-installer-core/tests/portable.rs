@@ -15,6 +15,7 @@ use nyanpasu_installer_core::{
     integration::{Shell, Shortcut, ShortcutLocation},
     model::*,
     plugins::{self, Commands, Folders, Processes, RunAs, WebView},
+    system_state::{BatchOutcome, BatchResult, Task, TaskContext, TaskOutcome},
     transaction::{self, Fs, Payload, Transaction},
     wizard::{Access, Defaults, FailureKind, Screen, StartAction, Wizard, Workflow},
 };
@@ -273,6 +274,15 @@ struct FakeProcesses {
     requested: Vec<String>,
 }
 impl Processes for FakeProcesses {
+    fn graceful_stop(&mut self, names: &[String], scope: Scope, _: Duration) -> io::Result<bool> {
+        self.calls.push(("graceful", scope));
+        self.requested = names.to_vec();
+        if self.fail {
+            Err(injected())
+        } else {
+            Ok(self.running.is_empty())
+        }
+    }
     fn wait_for_exit(&mut self, _: &Path, scope: Scope, timeout: Duration) -> io::Result<bool> {
         assert_eq!(timeout, Duration::from_secs(5));
         self.calls.push(("wait", scope));
@@ -305,6 +315,9 @@ impl Processes for FakeProcesses {
 
 #[derive(Default)]
 struct FakeCommands {
+    tasks: Vec<(Vec<Task>, TaskContext)>,
+    pending: bool,
+    declined: bool,
     calls: Vec<(PathBuf, Vec<String>, RunAs)>,
     legacy: Vec<(PathBuf, PathBuf)>,
     launches: Vec<(PathBuf, String, PathBuf)>,
@@ -312,10 +325,31 @@ struct FakeCommands {
     fail: bool,
 }
 impl Commands for FakeCommands {
-    fn remove_service(&mut self, executable: &Path, data: &Path) -> io::Result<i32> {
-        self.calls
-            .push((data.into(), vec!["cleanup".into()], RunAs::Elevated));
-        self.run(executable, &["uninstall"], RunAs::Elevated)
+    fn task_pending(&mut self, _: &Task) -> io::Result<bool> {
+        Ok(self.pending)
+    }
+    fn tasks(&mut self, tasks: &[Task], context: TaskContext) -> io::Result<BatchOutcome> {
+        self.tasks.push((tasks.to_vec(), context));
+        if self.declined {
+            return Ok(BatchOutcome::Declined);
+        }
+        if self.fail {
+            return Err(injected());
+        }
+        Ok(BatchOutcome::Completed(BatchResult {
+            exit_code: self.exit,
+            outcomes: tasks
+                .iter()
+                .map(|task| TaskOutcome {
+                    task: task.clone(),
+                    result: if self.exit == 0 {
+                        Ok("removed".into())
+                    } else {
+                        Err("injected task failure".into())
+                    },
+                })
+                .collect(),
+        }))
     }
 
     fn run(&mut self, exe: &Path, args: &[&str], run_as: RunAs) -> io::Result<i32> {
@@ -499,6 +533,10 @@ impl World {
                 })
                 .collect(),
             plugins: PluginOptions {
+                graceful: vec![],
+                graceful_timeout_ms: 10000,
+                system_proxy: Default::default(),
+                dir_pointer: None,
                 processes: vec!["test-core.exe".into()],
                 service: None,
                 app_data: vec!["{AppData}/b1-test".into(), "{LocalAppData}/b1-test".into()],
@@ -899,7 +937,13 @@ fn uninstall_deletes_only_recorded_files_and_verified_shortcuts() {
         Hive::CurrentUser,
         detect::uninstall_key(&plan.manifest.product)
     )));
-    assert_eq!(world.registry.removed.len(), 4);
+    assert!(
+        world
+            .commands
+            .tasks
+            .iter()
+            .any(|(_, context)| *context == TaskContext::User)
+    );
     assert!(world.folders.templates.is_empty());
 }
 
@@ -909,6 +953,7 @@ fn update_uninstall_keeps_service_protocols_data_and_shortcuts() {
     plan.mode = Mode::Uninstall;
     plan.choices.remove_data = true;
     plan.manifest.plugins.service = Some(ServiceOptions {
+        name: "nyanpasu-installer-test-service".into(),
         path: "{ProgramData}/b1/service.exe".into(),
         data_dir: "{ProgramData}/b1".into(),
     });
@@ -992,55 +1037,127 @@ fn process_prompt_policy_and_scope_are_enforced() {
 }
 
 #[test]
-fn service_plugins_have_warning_policy_and_separate_elevation() {
-    for code in [0, 100, 102, 99] {
+fn privileged_batch_is_proactive_and_decline_policy_matches_ui_mode() {
+    for ui in [UiMode::Silent, UiMode::Passive, UiMode::Interactive] {
+        for pending in [false, true] {
+            for declined in [false, true] {
+                let (mut world, mut plan) = World::setup();
+                plan.args.ui = ui;
+                plan.manifest.plugins.service = Some(ServiceOptions {
+                    name: "test-service".into(),
+                    path: "{ProgramData}/b1/service.exe".into(),
+                    data_dir: "{ProgramData}/b1".into(),
+                });
+                world.commands.pending = pending;
+                world.commands.declined = declined;
+                world.prompter.decline = true;
+                let result = plugins::remove_service::RemoveService.on(
+                    Phase::BeforeUninstall,
+                    &plan,
+                    &mut world.context(),
+                );
+                assert_eq!(
+                    result.is_err(),
+                    pending && declined && ui == UiMode::Interactive
+                );
+                assert_eq!(world.commands.tasks.len(), usize::from(pending));
+                if pending {
+                    assert_eq!(world.commands.tasks[0].1, TaskContext::Elevated);
+                    assert!(matches!(
+                        world.commands.tasks[0].0[0],
+                        Task::RemoveService { .. }
+                    ));
+                }
+                world.commands.tasks.clear();
+                plugins::remove_service::RemoveService
+                    .on(Phase::AfterUninstall, &plan, &mut world.context())
+                    .unwrap();
+                assert!(world.commands.tasks.is_empty());
+            }
+        }
+    }
+    let (mut world, mut plan) = World::setup();
+    world.commands.pending = true;
+    world.commands.declined = true;
+    plan.args.ui = UiMode::Interactive;
+    plugins::remove_service::RemoveService
+        .on(Phase::BeforeUninstall, &plan, &mut world.context())
+        .unwrap();
+}
+
+#[test]
+fn app_data_cleanup_is_opt_in_and_resolved_in_user_context() {
+    for remove in [false, true] {
         let (mut world, mut plan) = World::setup();
-        plan.manifest.plugins.service = Some(ServiceOptions {
-            path: "{ProgramData}/b1/service.exe".into(),
-            data_dir: "{ProgramData}/b1".into(),
-        });
-        world.fs.seed("/data/b1/service.exe", b"fake");
-        world.commands.exit = code;
-        plugins::stop_core::StopCoreViaService
-            .on(Phase::StopApp, &plan, &mut world.context())
-            .unwrap();
-        assert_eq!(world.commands.calls[0].1, ["rpc", "stop-core"]);
-        assert_eq!(world.commands.calls[0].2, RunAs::Current);
-        world.events.events.clear();
-        plugins::remove_service::RemoveService
+        plan.choices.remove_data = remove;
+        plugins::remove_app_data::RemoveAppData
             .on(Phase::AfterUninstall, &plan, &mut world.context())
             .unwrap();
-        assert_eq!(world.commands.calls[1].1, ["cleanup"]);
-        assert_eq!(world.commands.calls[2].1, ["uninstall"]);
-        assert_eq!(world.commands.calls[1].2, RunAs::Elevated);
-        assert_eq!(world.commands.calls[1].0, Path::new("/data/b1"));
-        assert_eq!(
-            world
-                .events
-                .events
-                .iter()
-                .filter(|e| matches!(e, Event::Warning { .. }))
-                .count(),
-            usize::from(code == 99)
-        );
+        assert_eq!(world.commands.tasks.len(), usize::from(remove));
+        if remove {
+            assert_eq!(world.commands.tasks[0].1, TaskContext::User);
+            assert!(
+                matches!(&world.commands.tasks[0].0[0], Task::RemoveUserData { dirs, .. } if dirs == &plan.manifest.plugins.app_data)
+            );
+        }
+        assert!(world.folders.templates.is_empty());
     }
 }
 
 #[test]
-fn app_data_cleanup_is_opt_in_and_uses_templates() {
-    for remove in [false, true] {
+fn graceful_and_proxy_plugins_obey_phases_and_updates() {
+    for phase in Phase::iter() {
+        for update in [false, true] {
+            let (mut world, mut plan) = World::setup();
+            plan.update = update;
+            plan.manifest.plugins.graceful = vec!["test.exe".into()];
+            plan.manifest.plugins.system_proxy.servers = vec!["127.0.0.1:*".into()];
+            plugins::graceful_stop::GracefulStop
+                .on(phase, &plan, &mut world.context())
+                .unwrap();
+            assert_eq!(
+                !world.processes.calls.is_empty(),
+                matches!(phase, Phase::StopApp | Phase::BeforeUninstall)
+            );
+            plugins::reset_proxy::ResetSystemProxy
+                .on(phase, &plan, &mut world.context())
+                .unwrap();
+            assert_eq!(
+                !world.commands.tasks.is_empty(),
+                phase == Phase::BeforeUninstall && !update
+            );
+            if !world.commands.tasks.is_empty() {
+                assert_eq!(world.commands.tasks[0].1, TaskContext::User);
+            }
+        }
+    }
+}
+
+#[test]
+fn graceful_timeout_and_task_failures_warn_without_aborting_cleanup() {
+    for failed in [false, true] {
         let (mut world, mut plan) = World::setup();
-        plan.choices.remove_data = remove;
-        world.fs.seed("/roaming/b1-test/data", b"data");
-        world.fs.seed("/local/b1-test/data", b"data");
-        world.fs.seed("/roaming/other/data", b"safe");
-        plugins::remove_app_data::RemoveAppData
-            .on(Phase::AfterUninstall, &plan, &mut world.context())
+        plan.manifest.plugins.graceful = vec!["test.exe".into()];
+        world.processes.running = vec!["test.exe".into()];
+        world.processes.fail = failed;
+        plugins::graceful_stop::GracefulStop
+            .on(Phase::BeforeUninstall, &plan, &mut world.context())
             .unwrap();
-        assert_eq!(world.fs.bytes("/roaming/b1-test/data").is_none(), remove);
-        assert_eq!(world.fs.bytes("/local/b1-test/data").is_none(), remove);
-        assert!(world.fs.bytes("/roaming/other/data").is_some());
-        assert_eq!(world.folders.templates.len(), if remove { 2 } else { 0 });
+        assert!(world.events.events.iter().any(|event| matches!(
+            event,
+            Event::Warning {
+                plugin: "GracefulStop",
+                ..
+            }
+        )));
+        world.commands.pending = true;
+        world.commands.fail = failed;
+        world.commands.exit = 1;
+        plugins::remove_service::RemoveService
+            .on(Phase::BeforeUninstall, &plan, &mut world.context())
+            .unwrap();
+        assert!(world.events.events.iter().any(|event| matches!(event,
+            Event::Warning { plugin: "PrivilegedTeardown", technical, .. } if technical.contains("left"))));
     }
 }
 
@@ -1650,6 +1767,7 @@ fn committed_locked_backup_never_blocks_a_later_transaction() {
 fn bare_uninstaller_uses_only_record_identity_and_options() {
     let (mut world, mut plan) = World::upgrade();
     plan.manifest.plugins.service = Some(ServiceOptions {
+        name: "nyanpasu-installer-test-service".into(),
         path: "{ProgramData}/b2/service.exe".into(),
         data_dir: "{ProgramData}/b2".into(),
     });

@@ -58,6 +58,10 @@ pub enum WebViewMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginOptions {
     pub processes: Vec<String>,
+    pub graceful: Vec<String>,
+    pub graceful_timeout_ms: u64,
+    pub system_proxy: nyanpasu_installer_format::manifest::SystemProxyOptions,
+    pub dir_pointer: Option<nyanpasu_installer_format::manifest::DirPointer>,
     pub service: Option<ServiceOptions>,
     pub app_data: Vec<String>,
     /// Runtime-registered protocols to remove. Empty for products without protocols.
@@ -150,6 +154,10 @@ impl PluginOptions {
     ) -> Self {
         Self {
             processes: options.processes.names.clone(),
+            graceful: options.processes.graceful.clone(),
+            graceful_timeout_ms: options.processes.graceful_timeout_ms,
+            system_proxy: options.system_proxy.clone(),
+            dir_pointer: options.app_data.dir_pointer.clone(),
             service: options.service.clone(),
             app_data: options.app_data.dirs.clone(),
             protocols: options.integrations.protocols.clone(),
@@ -162,10 +170,14 @@ impl PluginOptions {
         InstallerOptions {
             processes: ProcessOptions {
                 names: self.processes.clone(),
+                graceful: self.graceful.clone(),
+                graceful_timeout_ms: self.graceful_timeout_ms,
             },
+            system_proxy: self.system_proxy.clone(),
             service: self.service.clone(),
             app_data: AppDataOptions {
                 dirs: self.app_data.clone(),
+                dir_pointer: self.dir_pointer.clone(),
             },
             integrations: IntegrationOptions {
                 run_value: self.run_value.clone(),

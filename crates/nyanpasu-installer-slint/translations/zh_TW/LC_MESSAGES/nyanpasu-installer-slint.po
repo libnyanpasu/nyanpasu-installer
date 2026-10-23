@@ -266,3 +266,12 @@ msgstr "無法執行此操作：{}"
 
 msgid "View license"
 msgstr "檢視授權條款"
+
+msgid "Administrator permission declined"
+msgstr "已拒絕系統管理員權限"
+
+msgid "Continue uninstalling without removing these service or machine integrations?"
+msgstr "是否繼續解除安裝，並保留以下服務或系統整合？"
+
+msgid "Continue uninstalling"
+msgstr "繼續解除安裝"

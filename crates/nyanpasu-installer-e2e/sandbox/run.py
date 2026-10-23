@@ -33,6 +33,9 @@ def main():
     parser.add_argument("--input", type=Path, default=ROOT / "target/e2e-sandbox/input")
     parser.add_argument("--out", type=Path, default=ROOT / "target/e2e-sandbox/results")
     parser.add_argument("--vgpu", choices=["Enable", "Disable"], default="Enable")
+    parser.add_argument("--script", choices=["guest.ps1", "production.ps1"], default="guest.ps1")
+    parser.add_argument("--scenario", choices=["update", "kill", "foreign", "interactive", "tauri1"], default="update")
+    parser.add_argument("--timeout", type=int, default=600)
     args = parser.parse_args()
     source = args.input.resolve(strict=True)
     assert (source / "SANDBOX-ONLY.txt").is_file(), "prepare the Sandbox fixture first"
@@ -62,8 +65,8 @@ def main():
                 raise RuntimeError("No ExistingLogin desktop after 180s; open wsb connect interactively")
             time.sleep(2)
         command = (r'cmd /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '
-                   r'C:\e2e-tools\guest.ps1 > C:\e2e-output\guest.log 2>&1"')
-        result = wsb("exec", "--id", sandbox_id, "-r", "ExistingLogin", "-c", command, timeout=120)
+                   f'C:\\e2e-tools\\{args.script}' + (f' -Scenario {args.scenario}' if args.script == 'production.ps1' else '') + r' > C:\e2e-output\guest.log 2>&1"')
+        result = wsb("exec", "--id", sandbox_id, "-r", "ExistingLogin", "-c", command, timeout=args.timeout)
         (out / "exec.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         # A transient gRPC failure may return before the guest command completes.
         deadline = time.monotonic() + 300

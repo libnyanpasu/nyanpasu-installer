@@ -203,7 +203,7 @@ fn placeholder_unique_patch_read_and_trailing_signature() {
     assert!(Placeholder::read(&duplicate).is_err());
     assert!(Placeholder::patch(&mut duplicate, offset as u64, 7).is_err());
     assert!(Placeholder::read(&EMPTY_PLACEHOLDER[..10]).is_err());
-    bytes[9 + 24] = 3;
+    bytes[9 + 24] = 255;
     assert!(Placeholder::read(&bytes).is_err());
 }
 
@@ -315,6 +315,7 @@ fn uninstall_record_rejects_unknown_versions_and_unsafe_integration_identity() {
     m.installer.integrations.protocols = vec!["test-scheme".into()];
     m.installer.processes.names = vec!["test.exe".into()];
     m.installer.service = Some(nyanpasu_installer_format::manifest::ServiceOptions {
+        name: "nyanpasu-installer-test-service".into(),
         path: "{ProgramData}/test/service.exe".into(),
         data_dir: "{ProgramData}/test".into(),
     });

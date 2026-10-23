@@ -71,7 +71,8 @@ fn external_bin_marker_and_output_names() {
         bytes,
         b"__TAURI_BUNDLE_TYPE_VAR_NSS xx __TAURI_BUNDLE_TYPE_VAR_NSS"
     );
-    assert!(patch_bundle_type(&mut bytes).is_err());
+    assert_eq!(patch_bundle_type(&mut bytes).unwrap(), 0);
+    assert!(patch_bundle_type(&mut b"no marker".to_vec()).is_err());
 }
 
 fn fixture() -> (TempDir, PackArgs) {
@@ -297,7 +298,7 @@ fn resource_mapping_and_installer_placeholders() {
     );
     write(
         dir.path().join("installer.toml"),
-        "[service]\npath = '{ProgramData}/installer-test/service.exe'\ndata-dir = '{ProgramData}/installer-test'\n",
+        "[service]\nname = 'installer-test-service'\npath = '{ProgramData}/installer-test/service.exe'\ndata-dir = '{ProgramData}/installer-test'\n",
     );
     let installer = config::load_installer(&args.installer_config).unwrap();
     assert_eq!(
@@ -632,5 +633,33 @@ fn cli_pack_accepts_ordered_overrides_and_bootstrapper() {
             .out
             .join("Installer Test_4.0.0_x64-setup.exe.sig")
             .exists()
+    );
+}
+
+#[test]
+fn production_plugin_options_parse_and_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("installer.toml");
+    std::fs::write(
+        &path,
+        include_str!("../../nyanpasu-installer-e2e/sandbox/production-installer.toml"),
+    )
+    .unwrap();
+    let options = nyanpasu_bundler::config::load_installer(&path).unwrap();
+    assert_eq!(options.processes.graceful_timeout_ms, 10000);
+    assert_eq!(options.processes.graceful, ["Clash Nyanpasu.exe"]);
+    assert_eq!(options.system_proxy.servers, ["127.0.0.1:*"]);
+    assert_eq!(
+        options.service.as_ref().unwrap().name,
+        "moe.elaina.nyanpasu-service"
+    );
+    assert_eq!(
+        options.app_data.dir_pointer.as_ref().unwrap().value,
+        "AppDir"
+    );
+    let bytes = serde_json::to_vec(&options).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<nyanpasu_installer_format::InstallerOptions>(&bytes).unwrap(),
+        options
     );
 }

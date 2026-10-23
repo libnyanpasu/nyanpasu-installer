@@ -266,3 +266,12 @@ msgstr "Не удалось выполнить действие: {}"
 
 msgid "View license"
 msgstr "Просмотреть лицензию"
+
+msgid "Administrator permission declined"
+msgstr "Отказано в правах администратора"
+
+msgid "Continue uninstalling without removing these service or machine integrations?"
+msgstr "Продолжить удаление, сохранив эти службы и системные интеграции?"
+
+msgid "Continue uninstalling"
+msgstr "Продолжить удаление"

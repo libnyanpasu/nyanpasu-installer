@@ -1,0 +1,36 @@
+_nyanpasu:
+  document: clash_config
+  schema_revision: 1
+overrides:
+  log-level: info
+  allow-lan: false
+  mode: rule
+  secret: sandbox-production-test-only
+  unified-delay:
+    kind: managed
+    value: true
+  tcp-concurrent:
+    kind: managed
+    value: true
+  ipv6: false
+enable_tun_mode: false
+web_ui_list: []
+enable_clash_fields: false
+expand_include_all: true
+external_controller:
+  host: 127.0.0.1
+  port:
+    kind: allow_fallback
+    start_port: 17650
+clash_control_channel: prefer_ipc
+clash_ipc_disable_http_controller: false
+mixed_port:
+  kind: fixed
+  start_port: 7890
+socks_port: null
+http_port: null
+break_connection:
+  on_proxy_change: all
+  on_profile_change: true
+  on_mode_change: true
+tun_stack: gvisor
