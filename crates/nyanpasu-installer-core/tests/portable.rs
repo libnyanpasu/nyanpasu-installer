@@ -1,0 +1,2141 @@
+//! All effects stay in memory. No test constructs a platform adapter or real identity.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use nyanpasu_installer_core::{
+    cli::{Args, UiMode},
+    detect::{self, Hive, Key, Registry, Value},
+    engine::{Context, Engine, Mode, Phase, Plan, Plugin, PluginError},
+    events::{Answer, Detail, Event, Events, Prompt, Prompter},
+    integration::{Shell, Shortcut, ShortcutLocation},
+    model::*,
+    plugins::{self, Commands, Folders, Processes, RunAs, WebView},
+    transaction::{self, Fs, Payload, Transaction},
+    wizard::{Access, Defaults, FailureKind, Screen, StartAction, Wizard, Workflow},
+};
+use sha2::{Digest, Sha256};
+use strum::IntoEnumIterator;
+
+fn injected() -> io::Error {
+    io::Error::other("injected failure")
+}
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+#[derive(Clone, Default)]
+struct MemoryFs {
+    files: BTreeMap<String, Vec<u8>>,
+    dirs: BTreeSet<String>,
+    calls: Vec<&'static str>,
+    fail_at: Option<usize>,
+    reject_paths: bool,
+    die_at: Option<usize>,
+    locked_tree: Option<String>,
+}
+impl MemoryFs {
+    fn tick(&mut self, operation: &'static str) -> io::Result<()> {
+        self.calls.push(operation);
+        if self.die_at == Some(self.calls.len()) {
+            self.die_at = None;
+            panic!("simulated process death");
+        }
+        if self.fail_at == Some(self.calls.len()) {
+            self.fail_at = None;
+            return Err(injected());
+        }
+        Ok(())
+    }
+    fn seed(&mut self, path: impl AsRef<Path>, bytes: &[u8]) {
+        for parent in path.as_ref().ancestors().skip(1) {
+            self.dirs.insert(path_key(parent));
+        }
+        self.files.insert(path_key(path.as_ref()), bytes.into());
+    }
+    fn bytes(&self, name: &str) -> Option<&[u8]> {
+        self.files
+            .get(&path_key(Path::new(name)))
+            .map(Vec::as_slice)
+    }
+    fn snapshot(&self) -> (BTreeMap<String, Vec<u8>>, BTreeSet<String>) {
+        (self.files.clone(), self.dirs.clone())
+    }
+}
+impl Fs for MemoryFs {
+    fn lock_install(&mut self, _: &Path) -> io::Result<()> {
+        Ok(())
+    }
+    fn children(&mut self, root: &Path) -> io::Result<Vec<PathBuf>> {
+        let prefix = format!("{}/", path_key(root));
+        Ok(self
+            .dirs
+            .iter()
+            .filter(|p| p.starts_with(&prefix) && !p[prefix.len()..].contains('/'))
+            .map(PathBuf::from)
+            .collect())
+    }
+    fn work_dir(&mut self, root: &Path) -> io::Result<PathBuf> {
+        let mut n = 0;
+        loop {
+            let p = root.join(format!(".nyanpasu-txn-{n}"));
+            if !self.dirs.contains(&path_key(&p)) {
+                self.create_dir(&p)?;
+                return Ok(p);
+            }
+            n += 1;
+        }
+    }
+    fn normalize(&mut self, path: &Path) -> io::Result<PathBuf> {
+        Ok(path_key(path).into())
+    }
+
+    fn create_file(&mut self, path: &Path) -> io::Result<Box<dyn Write + '_>> {
+        self.tick("create_file")?;
+        let data = self.files.entry(path_key(path)).or_default();
+        data.clear();
+        Ok(Box::new(data))
+    }
+    fn exists(&mut self, path: &Path) -> io::Result<bool> {
+        self.tick("exists")?;
+        let p = path_key(path);
+        Ok(self.files.contains_key(&p) || self.dirs.contains(&p))
+    }
+    fn read_file(&mut self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.tick("read")?;
+        Ok(self.files.get(&path_key(path)).cloned())
+    }
+    fn validate_path(&mut self, _: &Path, _: &str) -> io::Result<()> {
+        self.tick("validate")?;
+        if self.reject_paths {
+            Err(injected())
+        } else {
+            Ok(())
+        }
+    }
+    fn create_dir(&mut self, path: &Path) -> io::Result<()> {
+        self.tick("mkdir")?;
+        let p = path_key(path);
+        if self.files.contains_key(&p) || !self.dirs.insert(p) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        Ok(())
+    }
+    fn write_file(&mut self, path: &Path, reader: &mut dyn Read) -> io::Result<()> {
+        self.tick("write")?;
+        let mut bytes = Vec::new();
+        let mut buf = [0; 3];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(e) => {
+                    self.files.insert(path_key(path), bytes);
+                    return Err(e);
+                }
+            }
+        }
+        self.files.insert(path_key(path), bytes);
+        Ok(())
+    }
+    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        self.tick("rename")?;
+        let from = path_key(from);
+        let to = path_key(to);
+        if self.files.contains_key(&to) || self.dirs.contains(&to) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let bytes = self.files.remove(&from).ok_or(io::ErrorKind::NotFound)?;
+        self.files.insert(to, bytes);
+        Ok(())
+    }
+    fn remove_file(&mut self, path: &Path) -> io::Result<()> {
+        self.tick("remove_file")?;
+        self.files.remove(&path_key(path));
+        Ok(())
+    }
+    fn remove_empty_dir(&mut self, path: &Path) -> io::Result<()> {
+        self.tick("rmdir")?;
+        let p = path_key(path);
+        let prefix = format!("{p}/");
+        if !self.files.keys().any(|k| k.starts_with(&prefix))
+            && !self.dirs.iter().any(|k| k.starts_with(&prefix))
+        {
+            self.dirs.remove(&p);
+        }
+        Ok(())
+    }
+    fn remove_tree(&mut self, path: &Path) -> io::Result<()> {
+        self.tick("remove_tree")?;
+        if self
+            .locked_tree
+            .as_ref()
+            .is_some_and(|locked| locked.starts_with(&path_key(path)))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let p = path_key(path);
+        let prefix = format!("{p}/");
+        self.files.retain(|k, _| k != &p && !k.starts_with(&prefix));
+        self.dirs.retain(|k| k != &p && !k.starts_with(&prefix));
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct MemoryRegistry {
+    keys: BTreeMap<(Hive, String), Key>,
+    writes: usize,
+    fail_at: Option<usize>,
+    removed: Vec<(Hive, String, Option<String>)>,
+}
+impl Registry for MemoryRegistry {
+    fn read_key(&mut self, hive: Hive, path: &str) -> io::Result<Option<Key>> {
+        Ok(self.keys.get(&(hive, path.into())).cloned())
+    }
+    fn write_key(&mut self, hive: Hive, path: &str, key: Option<&Key>) -> io::Result<()> {
+        self.writes += 1;
+        if self.fail_at == Some(self.writes) {
+            self.fail_at = None;
+            return Err(injected());
+        }
+        if let Some(key) = key {
+            self.keys.insert((hive, path.into()), key.clone());
+        } else {
+            self.keys.remove(&(hive, path.into()));
+        }
+        Ok(())
+    }
+    fn remove_value(&mut self, hive: Hive, path: &str, name: &str) -> io::Result<()> {
+        self.removed.push((hive, path.into(), Some(name.into())));
+        if let Some(key) = self.keys.get_mut(&(hive, path.into())) {
+            key.remove(name);
+        }
+        Ok(())
+    }
+    fn remove_tree(&mut self, hive: Hive, path: &str) -> io::Result<()> {
+        self.removed.push((hive, path.into(), None));
+        self.keys.remove(&(hive, path.into()));
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct MemoryShell {
+    links: BTreeMap<(bool, ShortcutLocation, String), Shortcut>,
+    writes: usize,
+    fail_at: Option<usize>,
+}
+impl Shell for MemoryShell {
+    fn read_shortcut(
+        &mut self,
+        scope: Scope,
+        location: ShortcutLocation,
+        name: &str,
+    ) -> io::Result<Option<Shortcut>> {
+        Ok(self
+            .links
+            .get(&(scope == Scope::AllUsers, location, name.into()))
+            .cloned())
+    }
+    fn write_shortcut(
+        &mut self,
+        scope: Scope,
+        location: ShortcutLocation,
+        name: &str,
+        link: Option<&Shortcut>,
+    ) -> io::Result<()> {
+        self.writes += 1;
+        if self.fail_at == Some(self.writes) {
+            self.fail_at = None;
+            return Err(injected());
+        }
+        let key = (scope == Scope::AllUsers, location, name.into());
+        if let Some(link) = link {
+            self.links.insert(key, link.clone());
+        } else {
+            self.links.remove(&key);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct FakeProcesses {
+    calls: Vec<(&'static str, Scope)>,
+    running: Vec<String>,
+    locks: Vec<String>,
+    fail: bool,
+    requested: Vec<String>,
+}
+impl Processes for FakeProcesses {
+    fn wait_for_exit(&mut self, _: &Path, scope: Scope, timeout: Duration) -> io::Result<bool> {
+        assert_eq!(timeout, Duration::from_secs(5));
+        self.calls.push(("wait", scope));
+        if self.fail {
+            Err(injected())
+        } else {
+            Ok(false)
+        }
+    }
+    fn locking(&mut self, _: &Path, scope: Scope) -> io::Result<Vec<String>> {
+        self.calls.push(("locks", scope));
+        Ok(self.locks.clone())
+    }
+    fn running(&mut self, names: &[String], scope: Scope) -> io::Result<Vec<String>> {
+        self.calls.push(("names", scope));
+        self.requested = names.to_vec();
+        Ok(self.running.clone())
+    }
+    fn close_locked(&mut self, _: &Path, scope: Scope) -> io::Result<()> {
+        self.calls.push(("close", scope));
+        self.locks.clear();
+        Ok(())
+    }
+    fn terminate(&mut self, _: &[String], scope: Scope) -> io::Result<()> {
+        self.calls.push(("kill", scope));
+        self.running.clear();
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct FakeCommands {
+    calls: Vec<(PathBuf, Vec<String>, RunAs)>,
+    legacy: Vec<(PathBuf, PathBuf)>,
+    launches: Vec<(PathBuf, String, PathBuf)>,
+    exit: i32,
+    fail: bool,
+}
+impl Commands for FakeCommands {
+    fn remove_service(&mut self, executable: &Path, data: &Path) -> io::Result<i32> {
+        self.calls
+            .push((data.into(), vec!["cleanup".into()], RunAs::Elevated));
+        self.run(executable, &["uninstall"], RunAs::Elevated)
+    }
+
+    fn run(&mut self, exe: &Path, args: &[&str], run_as: RunAs) -> io::Result<i32> {
+        self.calls.push((
+            exe.into(),
+            args.iter().map(|s| (*s).into()).collect(),
+            run_as,
+        ));
+        if self.fail {
+            Err(injected())
+        } else {
+            Ok(self.exit)
+        }
+    }
+    fn legacy_uninstall(&mut self, exe: &Path, dir: &Path) -> io::Result<i32> {
+        self.legacy.push((exe.into(), dir.into()));
+        Ok(self.exit)
+    }
+    fn launch_unelevated(&mut self, exe: &Path, args: &str, dir: &Path) -> io::Result<()> {
+        self.launches.push((exe.into(), args.into(), dir.into()));
+        if self.fail { Err(injected()) } else { Ok(()) }
+    }
+}
+
+#[derive(Default)]
+struct FakeFolders {
+    templates: Vec<String>,
+}
+impl Folders for FakeFolders {
+    fn resolve(&mut self, template: &str) -> io::Result<PathBuf> {
+        self.templates.push(template.into());
+        Ok(template
+            .replace("{ProgramData}", "/data")
+            .replace("{AppData}", "/roaming")
+            .replace("{LocalAppData}", "/local")
+            .into())
+    }
+}
+#[derive(Default)]
+struct FakeWebView {
+    installed: bool,
+    detects: usize,
+    installs: Vec<WebViewMode>,
+    fail: bool,
+}
+impl WebView for FakeWebView {
+    fn installed(&mut self) -> io::Result<bool> {
+        self.detects += 1;
+        Ok(self.installed)
+    }
+    fn install(&mut self, mode: &WebViewMode) -> io::Result<()> {
+        self.installs.push(mode.clone());
+        if self.fail { Err(injected()) } else { Ok(()) }
+    }
+}
+#[derive(Default)]
+struct FakeEvents {
+    events: Vec<Event>,
+    cancel: bool,
+    cancel_phase: Option<Phase>,
+    cancel_copy: bool,
+}
+impl Events for FakeEvents {
+    fn emit(&mut self, event: Event) {
+        if matches!(&event, Event::Phase(p) if Some(*p) == self.cancel_phase)
+            || (self.cancel_copy
+                && matches!(&event, Event::Progress { detail: Detail::Copying { .. }, done, .. } if *done > 0))
+        {
+            self.cancel = true;
+        }
+        self.events.push(event);
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel
+    }
+}
+#[derive(Default)]
+struct FakePrompter {
+    prompts: Vec<Prompt>,
+    decline: bool,
+}
+impl Prompter for FakePrompter {
+    fn ask(&mut self, prompt: Prompt) -> Answer {
+        self.prompts.push(prompt);
+        if self.decline {
+            Answer::Cancel
+        } else {
+            Answer::Terminate
+        }
+    }
+}
+#[derive(Default)]
+struct FakePayload {
+    entries: Vec<Vec<u8>>,
+    fail: bool,
+    fail_finish: bool,
+}
+impl Payload for FakePayload {
+    fn extract(&mut self, index: usize, output: &mut dyn Write) -> io::Result<()> {
+        if self.fail {
+            Err(injected())
+        } else {
+            for chunk in self.entries[index].chunks(3) {
+                output.write_all(chunk)?;
+            }
+            Ok(())
+        }
+    }
+    fn finish(&mut self) -> io::Result<()> {
+        if self.fail_finish {
+            Err(injected())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Default)]
+struct World {
+    fs: MemoryFs,
+    registry: MemoryRegistry,
+    shell: MemoryShell,
+    processes: FakeProcesses,
+    commands: FakeCommands,
+    folders: FakeFolders,
+    webview: FakeWebView,
+    events: FakeEvents,
+    prompter: FakePrompter,
+    payload: FakePayload,
+}
+impl World {
+    fn execute(
+        &mut self,
+        engine: &Engine,
+        plan: &Plan,
+    ) -> Result<(), nyanpasu_installer_core::engine::Error> {
+        let mut payload = std::mem::take(&mut self.payload);
+        let result = engine.execute(plan, &mut self.context(), &mut payload);
+        self.payload = payload;
+        result
+    }
+
+    fn context(&mut self) -> Context<'_> {
+        Context {
+            fs: &mut self.fs,
+            registry: &mut self.registry,
+            shell: &mut self.shell,
+            processes: &mut self.processes,
+            commands: &mut self.commands,
+            folders: &mut self.folders,
+            webview: &mut self.webview,
+            events: &mut self.events,
+            prompter: &mut self.prompter,
+        }
+    }
+    fn setup() -> (Self, Plan) {
+        let mut world = Self::default();
+        let entries = [
+            ("new.exe", b"new executable".as_slice()),
+            ("resources/item.dat", b"new resource"),
+            ("uninstall.exe", b"new stub"),
+        ];
+        world.payload.entries = entries.iter().map(|(_, bytes)| bytes.to_vec()).collect();
+        let manifest = Manifest {
+            product: Product {
+                name: "B1 Test Product".into(),
+                manufacturer: "B1 Tests".into(),
+                identifier: "invalid.test.b1".into(),
+                version: "2.0.0".parse().unwrap(),
+                main_binary: "new.exe".into(),
+            },
+            install_mode: InstallMode::Both,
+            allow_downgrades: true,
+            has_license: false,
+            files: entries
+                .iter()
+                .map(|(name, bytes)| FileSpec {
+                    path: (*name).into(),
+                    len: bytes.len() as u64,
+                    sha256: Sha256::digest(bytes).into(),
+                })
+                .collect(),
+            plugins: PluginOptions {
+                processes: vec!["test-core.exe".into()],
+                service: None,
+                app_data: vec!["{AppData}/b1-test".into(), "{LocalAppData}/b1-test".into()],
+                protocols: vec!["b1-test".into()],
+                run_value: Some("Test autorun".into()),
+                webview: WebViewMode::Fixed,
+            },
+        };
+        let choices = Choices {
+            scope: Scope::CurrentUser,
+            directory: "/install".into(),
+            maintenance: Maintenance::Overwrite,
+            desktop_shortcut: true,
+            remove_data: false,
+            launch_after: false,
+            language: "en".into(),
+        };
+        let plan = Plan {
+            mode: Mode::Install,
+            args: Args::default(),
+            choices,
+            manifest,
+            existing: None,
+            update: false,
+        };
+        (world, plan)
+    }
+    fn upgrade() -> (Self, Plan) {
+        let (mut world, mut plan) = Self::setup();
+        let record = InstallRecord {
+            product_version: "1.0.0".into(),
+            installed_paths: vec![
+                "old.exe".into(),
+                "resources/item.dat".into(),
+                "obsolete.dat".into(),
+                "uninstall.exe".into(),
+            ],
+            ..plan.record()
+        };
+        for name in &record.installed_paths {
+            world.fs.seed(
+                plan.choices.directory.join(name),
+                format!("old {name}").as_bytes(),
+            );
+        }
+        world.fs.seed("/install/user.txt", b"user data");
+        world
+            .fs
+            .seed("/install/install-manifest.json", &record.to_json().unwrap());
+        plan.existing = Some(ExistingInstall {
+            scope: Scope::CurrentUser,
+            directory: "/install".into(),
+            version: record.product_version.parse().unwrap(),
+            main_binary: "old.exe".into(),
+            kind: InstallKind::Recorded(Box::new(record)),
+        });
+        plan.update = true;
+        world.registry.keys.insert(
+            (
+                Hive::CurrentUser,
+                detect::uninstall_key(&plan.manifest.product),
+            ),
+            [("DisplayVersion".into(), Value::String("1.0.0".into()))].into(),
+        );
+        for location in ShortcutLocation::iter() {
+            world.shell.links.insert(
+                (false, location, plan.manifest.product.name.clone()),
+                Shortcut {
+                    target: "/install/old.exe".into(),
+                    arguments: "--old".into(),
+                    app_user_model_id: "old.id".into(),
+                },
+            );
+        }
+        (world, plan)
+    }
+}
+
+fn defaults() -> Defaults {
+    Defaults {
+        current_user: "/user/app".into(),
+        all_users: "/machine/app".into(),
+        language: "en".into(),
+    }
+}
+fn apply(world: &mut World, plan: &Plan) -> Result<Transaction, transaction::Error> {
+    let record = plan.record();
+    Transaction::apply(
+        &mut world.fs,
+        &mut world.payload,
+        &mut world.events,
+        transaction::ChangeSet {
+            root: &plan.choices.directory,
+            files: &plan.manifest.files,
+            old_files: &plan.previous_files(),
+            new_record: Some(&record),
+        },
+    )
+}
+
+#[test]
+fn every_transaction_operation_failure_restores_exact_files_and_directories() {
+    let (mut baseline, plan) = World::upgrade();
+    let tx = apply(&mut baseline, &plan).unwrap();
+    let calls = baseline.fs.calls.clone();
+    assert!(
+        tx.rollback(&mut baseline.fs, &mut baseline.events)
+            .is_empty()
+    );
+    for fail_at in 1..=calls.len() {
+        let (mut world, plan) = World::upgrade();
+        let before = world.fs.snapshot();
+        world.fs.fail_at = Some(fail_at);
+        let result = apply(&mut world, &plan);
+        assert!(result.is_err(), "{fail_at}: {}", calls[fail_at - 1]);
+        assert_eq!(
+            world.fs.snapshot(),
+            before,
+            "{fail_at}: {}",
+            calls[fail_at - 1]
+        );
+    }
+}
+
+#[test]
+fn fresh_install_failures_remove_created_directories() {
+    let (mut baseline, plan) = World::setup();
+    let tx = apply(&mut baseline, &plan).unwrap();
+    let count = baseline.fs.calls.len();
+    tx.commit(&mut baseline.fs);
+    for fail_at in 1..=count {
+        let (mut world, plan) = World::setup();
+        world.fs.fail_at = Some(fail_at);
+        assert!(apply(&mut world, &plan).is_err(), "{fail_at}");
+        assert!(world.fs.files.is_empty(), "{fail_at}");
+        assert!(world.fs.dirs.is_empty(), "{fail_at}: {:?}", world.fs.dirs);
+    }
+}
+
+#[test]
+fn corruption_truncation_payload_codec_and_cancellation_fail_before_commit() {
+    for scenario in [0, 1, 2, 3, 5, 6] {
+        let (mut world, plan) = World::upgrade();
+        let before = world.fs.snapshot();
+        match scenario {
+            0 => world.payload.entries[0][0] ^= 1,
+            1 => {
+                world.payload.entries[0].pop();
+            }
+            2 => world.payload.entries[0].push(0),
+            3 => world.payload.fail = true,
+            5 => world.events.cancel_copy = true,
+            6 => world.payload.fail_finish = true,
+            _ => unreachable!(),
+        }
+        assert!(apply(&mut world, &plan).is_err(), "scenario {scenario}");
+        assert_eq!(world.fs.snapshot(), before, "scenario {scenario}");
+    }
+}
+
+#[test]
+fn unsafe_paths_and_existing_transaction_directories_are_untouched() {
+    for path in [
+        "../escape",
+        "/absolute",
+        "C:/drive",
+        "a\\b",
+        "a:stream",
+        "x/../y",
+        ".nyanpasu-backup/a",
+        "INSTALL-MANIFEST.JSON",
+        "NUL.txt",
+        "com1.exe",
+        "space ",
+        "dot.",
+    ] {
+        let (mut world, mut plan) = World::upgrade();
+        let before = world.fs.snapshot();
+        plan.manifest.files[0].path = path.into();
+        assert!(apply(&mut world, &plan).is_err(), "{path}");
+        assert_eq!(world.fs.snapshot(), before);
+    }
+    let (mut world, plan) = World::upgrade();
+    world.fs.seed("/install/.nyanpasu-backup/recover", b"saved");
+    let before = world.fs.snapshot();
+    let tx = apply(&mut world, &plan).unwrap();
+    tx.rollback(&mut world.fs, &mut world.events);
+    assert_eq!(world.fs.snapshot(), before);
+    let (mut world, plan) = World::upgrade();
+    world.fs.reject_paths = true;
+    let before = world.fs.snapshot();
+    assert!(apply(&mut world, &plan).is_err());
+    assert_eq!(world.fs.snapshot(), before);
+}
+
+struct FailPhase(Phase);
+impl Plugin for FailPhase {
+    fn name(&self) -> &'static str {
+        "FailPhase"
+    }
+    fn on(&self, phase: Phase, _: &Plan, _: &mut Context<'_>) -> Result<(), PluginError> {
+        if phase == self.0 {
+            Err(Box::new(injected()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn every_phase_obeys_abort_or_warning_policy() {
+    for phase in Phase::iter() {
+        let (mut world, mut plan) = World::upgrade();
+        let before = world.fs.snapshot();
+        let registry = world.registry.keys.clone();
+        let links = world.shell.links.clone();
+        if matches!(phase, Phase::BeforeUninstall | Phase::AfterUninstall) {
+            plan.mode = Mode::Uninstall;
+        }
+        plan.args.ui = UiMode::Passive;
+        plan.choices.launch_after = true;
+        let engine = Engine::new(vec![Box::new(FailPhase(phase))]);
+        let result = engine
+            .initialize(&plan, &mut world.context())
+            .and_then(|()| world.execute(&engine, &plan));
+        if phase.abortable() {
+            assert!(result.is_err(), "{phase:?}");
+            assert_eq!(world.fs.snapshot(), before, "{phase:?}");
+            assert_eq!(world.registry.keys, registry);
+            assert_eq!(world.shell.links, links);
+        } else {
+            result.unwrap();
+            assert!(world.events.events.iter().any(
+                |e| matches!(e, Event::Warning { phase: p, plugin: "FailPhase", .. } if *p == phase)
+            ));
+            if phase == Phase::AfterUninstall {
+                assert_eq!(
+                    world.fs.bytes("/install/user.txt"),
+                    Some(b"user data".as_slice())
+                );
+            } else {
+                assert_eq!(
+                    world.fs.bytes("/install/new.exe"),
+                    Some(b"new executable".as_slice())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn integration_failures_restore_files_registry_and_shortcuts() {
+    for (registry_failure, fail_at) in [(true, 1), (true, 2), (true, 3), (false, 1), (false, 2)] {
+        let (mut world, plan) = World::upgrade();
+        let files = world.fs.snapshot();
+        let registry = world.registry.keys.clone();
+        let links = world.shell.links.clone();
+        if registry_failure {
+            world.registry.fail_at = Some(fail_at);
+        } else {
+            world.shell.fail_at = Some(fail_at);
+        }
+        assert!(world.execute(&Engine::new(vec![]), &plan).is_err());
+        assert_eq!(world.fs.snapshot(), files);
+        assert_eq!(world.registry.keys, registry);
+        assert_eq!(world.shell.links, links);
+    }
+}
+
+#[test]
+fn install_registry_values_and_shortcut_policy() {
+    for scope in Scope::iter() {
+        let (mut world, mut plan) = World::setup();
+        plan.choices.scope = scope;
+        world.execute(&Engine::new(vec![]), &plan).unwrap();
+        let key =
+            &world.registry.keys[&(scope.into(), detect::uninstall_key(&plan.manifest.product))];
+        let scope_name = if scope == Scope::CurrentUser {
+            "CurrentUser"
+        } else {
+            "AllUsers"
+        };
+        assert_eq!(key[scope_name], Value::String("1".into()));
+        assert!(!key.contains_key("MultiUser.InstallMode"));
+        assert_eq!(
+            key["QuietUninstallString"],
+            Value::String(format!(
+                "\"{}\" /S",
+                plan.choices.directory.join("uninstall.exe").display()
+            ))
+        );
+        assert_eq!(key["EstimatedSize"], Value::Dword(1));
+        assert_eq!(key["NoModify"], Value::Dword(1));
+        assert_eq!(key["NoRepair"], Value::Dword(1));
+        assert_eq!(world.shell.links.len(), 2);
+        assert!(
+            world
+                .shell
+                .links
+                .values()
+                .all(|l| l.app_user_model_id == plan.manifest.product.identifier)
+        );
+        assert_eq!(
+            world.registry.keys[&(
+                Hive::CurrentUser,
+                detect::product_key(&plan.manifest.product)
+            )]["Installer Language"],
+            Value::String("1033".into())
+        );
+    }
+    for (update, no_shortcuts, desktop, expected) in [
+        (false, false, false, 1),
+        (false, false, true, 2),
+        (true, false, true, 0),
+        (false, true, true, 0),
+    ] {
+        let (mut world, mut plan) = World::setup();
+        plan.update = update;
+        plan.args.no_shortcuts = no_shortcuts;
+        plan.choices.desktop_shortcut = desktop;
+        world.execute(&Engine::new(vec![]), &plan).unwrap();
+        assert_eq!(world.shell.links.len(), expected);
+    }
+}
+
+#[test]
+fn update_cleans_record_difference_retargets_old_binary_and_preserves_integrations() {
+    let (mut world, plan) = World::upgrade();
+    world
+        .execute(&Engine::new(plugins::builtins()), &plan)
+        .unwrap();
+    assert!(world.fs.bytes("/install/obsolete.dat").is_none());
+    assert!(world.fs.bytes("/install/old.exe").is_none());
+    assert_eq!(
+        world.fs.bytes("/install/user.txt"),
+        Some(b"user data".as_slice())
+    );
+    assert!(
+        world
+            .shell
+            .links
+            .values()
+            .all(|l| l.target == Path::new("/install/new.exe") && l.arguments == "--old")
+    );
+    assert!(world.registry.removed.is_empty());
+    assert!(world.commands.legacy.is_empty());
+    assert_eq!(world.webview.detects, 0);
+    let record =
+        InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
+            .unwrap();
+    assert_eq!(
+        record.installed_paths,
+        plan.manifest
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn nsis_takeover_uses_current_inventory_plus_old_main_without_running_uninstaller() {
+    let (mut world, mut plan) = World::upgrade();
+    plan.existing.as_mut().unwrap().kind = InstallKind::Nsis;
+    world
+        .fs
+        .files
+        .remove(&path_key(Path::new("/install/install-manifest.json")));
+    world.execute(&Engine::new(vec![]), &plan).unwrap();
+    assert!(world.fs.bytes("/install/old.exe").is_none());
+    for file in &plan.manifest.files {
+        assert!(world.fs.bytes(&format!("/install/{}", file.path)).is_some());
+    }
+    // A no-longer-configured resource cannot be inferred from an NSIS install.
+    assert!(world.fs.bytes("/install/obsolete.dat").is_some());
+    assert!(world.commands.legacy.is_empty());
+}
+
+#[test]
+fn uninstall_deletes_only_recorded_files_and_verified_shortcuts() {
+    let (mut world, mut plan) = World::upgrade();
+    plan.mode = Mode::Uninstall;
+    plan.update = false;
+    let desktop = (
+        false,
+        ShortcutLocation::Desktop,
+        plan.manifest.product.name.clone(),
+    );
+    world.shell.links.get_mut(&desktop).unwrap().target = "/unrelated/application.exe".into();
+    world
+        .execute(&Engine::new(plugins::builtins()), &plan)
+        .unwrap();
+    assert_eq!(world.fs.files.len(), 1);
+    assert!(world.fs.bytes("/install/user.txt").is_some());
+    assert_eq!(world.shell.links.len(), 1);
+    assert!(world.shell.links.contains_key(&desktop));
+    assert!(!world.registry.keys.contains_key(&(
+        Hive::CurrentUser,
+        detect::uninstall_key(&plan.manifest.product)
+    )));
+    assert_eq!(world.registry.removed.len(), 4);
+    assert!(world.folders.templates.is_empty());
+}
+
+#[test]
+fn update_uninstall_keeps_service_protocols_data_and_shortcuts() {
+    let (mut world, mut plan) = World::upgrade();
+    plan.mode = Mode::Uninstall;
+    plan.choices.remove_data = true;
+    plan.manifest.plugins.service = Some(ServiceOptions {
+        path: "{ProgramData}/b1/service.exe".into(),
+        data_dir: "{ProgramData}/b1".into(),
+    });
+    let links = world.shell.links.clone();
+    world
+        .execute(&Engine::new(plugins::builtins()), &plan)
+        .unwrap();
+    assert_eq!(world.shell.links, links);
+    assert!(world.commands.calls.is_empty());
+    assert!(world.registry.removed.is_empty());
+    assert_eq!(world.folders.templates, ["{ProgramData}/b1/service.exe"]);
+}
+
+#[test]
+fn requested_uninstall_first_uses_legacy_or_internal_update_uninstall() {
+    for nsis in [false, true] {
+        let (mut world, mut plan) = World::upgrade();
+        plan.update = false;
+        plan.choices.maintenance = Maintenance::UninstallFirst;
+        if nsis {
+            plan.existing.as_mut().unwrap().kind = InstallKind::Nsis;
+        }
+        world
+            .execute(&Engine::new(plugins::builtins()), &plan)
+            .unwrap();
+        assert_eq!(world.commands.legacy.len(), usize::from(nsis));
+        assert!(world.registry.removed.is_empty());
+        assert!(world.fs.bytes("/install/new.exe").is_some());
+    }
+}
+
+#[test]
+fn process_prompt_policy_and_scope_are_enforced() {
+    for ui in [UiMode::Interactive, UiMode::Passive, UiMode::Silent] {
+        for scope in Scope::iter() {
+            let (mut world, mut plan) = World::setup();
+            plan.args.ui = ui;
+            plan.choices.scope = scope;
+            world.processes.running = vec!["test-core.exe".into()];
+            world.processes.locks = vec!["locked-app.exe".into()];
+            plugins::stop_processes::StopProcesses
+                .on(Phase::StopApp, &plan, &mut world.context())
+                .unwrap();
+            assert_eq!(
+                world.prompter.prompts.len(),
+                usize::from(ui == UiMode::Interactive)
+            );
+            assert_eq!(
+                world
+                    .processes
+                    .calls
+                    .iter()
+                    .map(|(s, _)| *s)
+                    .collect::<Vec<_>>(),
+                ["wait", "locks", "names", "close", "names", "kill"]
+            );
+            assert!(world.processes.calls.iter().all(|(_, s)| *s == scope));
+            assert!(
+                world
+                    .processes
+                    .requested
+                    .contains(&plan.manifest.product.main_binary)
+            );
+        }
+    }
+    let (mut world, plan) = World::setup();
+    world.processes.running = vec!["test-core.exe".into()];
+    world.prompter.decline = true;
+    assert!(
+        plugins::stop_processes::StopProcesses
+            .on(Phase::BeforeUninstall, &plan, &mut world.context())
+            .is_err()
+    );
+    assert!(
+        !world
+            .processes
+            .calls
+            .iter()
+            .any(|(s, _)| matches!(*s, "close" | "kill"))
+    );
+}
+
+#[test]
+fn service_plugins_have_warning_policy_and_separate_elevation() {
+    for code in [0, 100, 102, 99] {
+        let (mut world, mut plan) = World::setup();
+        plan.manifest.plugins.service = Some(ServiceOptions {
+            path: "{ProgramData}/b1/service.exe".into(),
+            data_dir: "{ProgramData}/b1".into(),
+        });
+        world.fs.seed("/data/b1/service.exe", b"fake");
+        world.commands.exit = code;
+        plugins::stop_core::StopCoreViaService
+            .on(Phase::StopApp, &plan, &mut world.context())
+            .unwrap();
+        assert_eq!(world.commands.calls[0].1, ["rpc", "stop-core"]);
+        assert_eq!(world.commands.calls[0].2, RunAs::Current);
+        world.events.events.clear();
+        plugins::remove_service::RemoveService
+            .on(Phase::AfterUninstall, &plan, &mut world.context())
+            .unwrap();
+        assert_eq!(world.commands.calls[1].1, ["cleanup"]);
+        assert_eq!(world.commands.calls[2].1, ["uninstall"]);
+        assert_eq!(world.commands.calls[1].2, RunAs::Elevated);
+        assert_eq!(world.commands.calls[1].0, Path::new("/data/b1"));
+        assert_eq!(
+            world
+                .events
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::Warning { .. }))
+                .count(),
+            usize::from(code == 99)
+        );
+    }
+}
+
+#[test]
+fn app_data_cleanup_is_opt_in_and_uses_templates() {
+    for remove in [false, true] {
+        let (mut world, mut plan) = World::setup();
+        plan.choices.remove_data = remove;
+        world.fs.seed("/roaming/b1-test/data", b"data");
+        world.fs.seed("/local/b1-test/data", b"data");
+        world.fs.seed("/roaming/other/data", b"safe");
+        plugins::remove_app_data::RemoveAppData
+            .on(Phase::AfterUninstall, &plan, &mut world.context())
+            .unwrap();
+        assert_eq!(world.fs.bytes("/roaming/b1-test/data").is_none(), remove);
+        assert_eq!(world.fs.bytes("/local/b1-test/data").is_none(), remove);
+        assert!(world.fs.bytes("/roaming/other/data").is_some());
+        assert_eq!(world.folders.templates.len(), if remove { 2 } else { 0 });
+    }
+}
+
+#[test]
+fn webview_sources_detection_skip_and_failure() {
+    for mode in [
+        WebViewMode::Embed,
+        WebViewMode::Download,
+        WebViewMode::Fixed,
+    ] {
+        for update in [false, true] {
+            for installed in [false, true] {
+                let (mut world, mut plan) = World::setup();
+                plan.manifest.plugins.webview = mode.clone();
+                plan.update = update;
+                world.webview.installed = installed;
+                plugins::webview::WebView2
+                    .on(Phase::BeforeInstall, &plan, &mut world.context())
+                    .unwrap();
+                let detect = !update && mode != WebViewMode::Fixed;
+                assert_eq!(world.webview.detects, usize::from(detect));
+                assert_eq!(
+                    world.webview.installs.len(),
+                    usize::from(detect && !installed)
+                );
+            }
+        }
+    }
+    let (mut world, mut plan) = World::setup();
+    plan.manifest.plugins.webview = WebViewMode::Download;
+    world.webview.fail = true;
+    assert!(
+        plugins::webview::WebView2
+            .on(Phase::BeforeInstall, &plan, &mut world.context())
+            .is_err()
+    );
+}
+
+#[test]
+fn detect_both_scopes_directory_fallback_records_and_prereleases() {
+    let (mut world, plan) = World::setup();
+    for scope in Scope::iter() {
+        let dir = if scope == Scope::CurrentUser {
+            "/user/app"
+        } else {
+            "/machine/app"
+        };
+        let key: Key = [
+            ("DisplayVersion", "2.0.0-alpha+abc"),
+            ("MainBinaryName", "legacy.exe"),
+            ("InstallLocation", dir),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), Value::String(v.into())))
+        .chain([(
+            "UninstallString".into(),
+            Value::String(format!(
+                "\"{}\"",
+                Path::new(dir).join("uninstall.exe").display()
+            )),
+        )])
+        .collect();
+        world.registry.keys.insert(
+            (scope.into(), detect::uninstall_key(&plan.manifest.product)),
+            key,
+        );
+    }
+    world.registry.keys.insert(
+        (
+            Hive::CurrentUser,
+            detect::product_key(&plan.manifest.product),
+        ),
+        [("".into(), Value::String("/preference/app".into()))].into(),
+    );
+    let record = InstallRecord {
+        product_version: "2.0.0-alpha+abc".into(),
+        installed_paths: vec!["legacy.exe".into()],
+        ..plan.record()
+    };
+    world.fs.seed(
+        "/preference/app/install-manifest.json",
+        &record.to_json().unwrap(),
+    );
+    let found = detect::detect(
+        &mut world.registry,
+        &mut world.fs,
+        &plan.manifest.product,
+        &mut world.events,
+    )
+    .into_iter()
+    .map(|(_, result)| result.unwrap().unwrap())
+    .collect::<Vec<_>>();
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].directory, Path::new("/preference/app"));
+    assert_eq!(found[0].kind, InstallKind::Recorded(Box::new(record)));
+    assert_eq!(found[1].kind, InstallKind::Nsis);
+    assert_eq!(found[1].scope, Scope::AllUsers);
+    assert_eq!(found[1].main_binary, "legacy.exe");
+    world
+        .fs
+        .seed("/preference/app/install-manifest.json", b"bad record");
+    let found = detect::detect(
+        &mut world.registry,
+        &mut world.fs,
+        &plan.manifest.product,
+        &mut world.events,
+    );
+    assert_eq!(
+        found[0].1.as_ref().unwrap().as_ref().unwrap().kind,
+        InstallKind::KnownFiles
+    );
+    assert!(found[1].1.is_ok());
+    assert!(world.events.events.iter().any(|e| matches!(
+        e,
+        Event::Warning {
+            plugin: "InstallRecord",
+            ..
+        }
+    )));
+}
+
+#[test]
+fn wizard_license_viewer_shortcut_and_unwritable_policy() {
+    let (_, plan) = World::setup();
+    for origin in [Screen::Welcome, Screen::Options] {
+        let mut manifest = plan.manifest.clone();
+        manifest.has_license = true;
+        let mut wizard =
+            Wizard::new(Args::default(), None, manifest, defaults(), Workflow::Setup).unwrap();
+        wizard.set_language("unknown language".into()).unwrap();
+        assert_eq!(wizard.choices().language, "1033");
+        if origin == Screen::Options {
+            wizard.customize().unwrap();
+        }
+        wizard.show_license().unwrap();
+        assert_eq!(wizard.screen(), Screen::License);
+        assert!(wizard.next().is_err());
+        wizard.back().unwrap();
+        assert_eq!(wizard.screen(), origin);
+        if origin == Screen::Welcome {
+            wizard.quick_install().unwrap();
+        } else {
+            wizard.next().unwrap();
+        }
+        assert_eq!(wizard.screen(), Screen::Progress);
+        assert_eq!(
+            wizard
+                .start(Access {
+                    directory_writable: false,
+                    elevated: false
+                })
+                .unwrap(),
+            StartAction::DirectoryUnwritable
+        );
+        assert!(wizard.directory_unwritable());
+        assert_eq!(wizard.screen(), Screen::Options);
+        wizard.next().unwrap();
+        assert_eq!(
+            wizard
+                .start(Access {
+                    directory_writable: true,
+                    elevated: false
+                })
+                .unwrap(),
+            StartAction::Run
+        );
+        wizard.complete(Ok(())).unwrap();
+        assert!(wizard.set_desktop_shortcut(true).is_err());
+        wizard.set_launch_after(false).unwrap();
+    }
+}
+
+#[test]
+fn wizard_maintenance_versions_and_downgrade_policy() {
+    for version in ["1.0.0", "2.0.0", "3.0.0"] {
+        for allow in [false, true] {
+            let (_, mut plan) = World::upgrade();
+            plan.existing.as_mut().unwrap().version = version.parse().unwrap();
+            plan.manifest.allow_downgrades = allow;
+            let mut wizard = Wizard::new(
+                Args::default(),
+                plan.existing,
+                plan.manifest,
+                defaults(),
+                Workflow::Setup,
+            )
+            .unwrap();
+            wizard.quick_install().unwrap();
+            assert_eq!(wizard.screen(), Screen::Maintenance);
+            assert_eq!(
+                wizard.choose_maintenance(Maintenance::Uninstall).is_ok(),
+                version == "2.0.0"
+            );
+            if version == "2.0.0" {
+                wizard.next().unwrap();
+                assert_eq!(wizard.screen(), Screen::Uninstall);
+                wizard.set_remove_data(true).unwrap();
+                wizard.next().unwrap();
+                assert_eq!(Plan::from_wizard(&wizard).mode, Mode::Uninstall);
+            } else {
+                wizard.choose_maintenance(Maintenance::Overwrite).unwrap();
+                assert_eq!(wizard.next().is_ok(), allow || version != "3.0.0");
+            }
+        }
+    }
+}
+
+#[test]
+fn wizard_automatic_modes_scope_elevation_and_downgrade() {
+    for ui in [UiMode::Passive, UiMode::Silent] {
+        for scope in Scope::iter() {
+            let (_, mut plan) = World::upgrade();
+            plan.existing.as_mut().unwrap().scope = scope;
+            let mut args = Args {
+                ui,
+                relaunch: true,
+                ..Args::default()
+            };
+            let mut wizard = Wizard::new(
+                args.clone(),
+                plan.existing.clone(),
+                plan.manifest.clone(),
+                defaults(),
+                Workflow::Setup,
+            )
+            .unwrap();
+            assert_eq!(
+                wizard.screen(),
+                if ui == UiMode::Passive {
+                    Screen::PassiveProgress
+                } else {
+                    Screen::Progress
+                }
+            );
+            assert!(wizard.choices().launch_after);
+            assert!(wizard.choices().desktop_shortcut);
+            assert_eq!(
+                wizard
+                    .start(Access {
+                        directory_writable: true,
+                        elevated: false
+                    })
+                    .unwrap(),
+                if scope == Scope::AllUsers {
+                    StartAction::Elevate
+                } else {
+                    StartAction::Run
+                }
+            );
+            if !wizard.is_running() {
+                wizard
+                    .start(Access {
+                        directory_writable: true,
+                        elevated: true,
+                    })
+                    .unwrap();
+            }
+            assert!(wizard.complete(Ok(())).unwrap());
+            args.update = true;
+            let wizard = Wizard::new(
+                args.clone(),
+                plan.existing.clone(),
+                plan.manifest.clone(),
+                defaults(),
+                Workflow::Setup,
+            )
+            .unwrap();
+            assert!(!wizard.choices().desktop_shortcut);
+            plan.existing.as_mut().unwrap().version = "3.0.0".parse().unwrap();
+            plan.manifest.allow_downgrades = false;
+            let wizard = Wizard::new(
+                args,
+                plan.existing,
+                plan.manifest,
+                defaults(),
+                Workflow::Setup,
+            )
+            .unwrap();
+            assert_eq!(wizard.screen(), Screen::Failed);
+            assert_eq!(wizard.failure(), Some(FailureKind::DowngradeDenied));
+        }
+    }
+}
+
+#[test]
+fn wizard_update_skips_maintenance_and_existing_location_cannot_drift() {
+    let (_, plan) = World::upgrade();
+    let mut wizard = Wizard::new(
+        Args {
+            update: true,
+            ..Args::default()
+        },
+        plan.existing.clone(),
+        plan.manifest.clone(),
+        defaults(),
+        Workflow::Setup,
+    )
+    .unwrap();
+    wizard.customize().unwrap();
+    assert!(wizard.select_scope(Scope::AllUsers).is_err());
+    assert!(wizard.set_install_dir("/elsewhere".into()).is_err());
+    wizard.next().unwrap();
+    assert_eq!(wizard.screen(), Screen::Progress);
+    assert!(
+        Wizard::new(
+            Args {
+                scope: Some(Scope::AllUsers),
+                ..Args::default()
+            },
+            plan.existing,
+            plan.manifest,
+            defaults(),
+            Workflow::Setup
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn cancellation_after_files_rolls_back_and_after_commit_is_ignored() {
+    for phase in [Phase::AfterFiles, Phase::AfterInstall] {
+        let (mut world, plan) = World::upgrade();
+        let before = world.fs.snapshot();
+        world.events.cancel_phase = Some(phase);
+        let result = world.execute(&Engine::new(vec![]), &plan);
+        if phase == Phase::AfterFiles {
+            assert!(result.is_err());
+            assert_eq!(world.fs.snapshot(), before);
+        } else {
+            result.unwrap();
+            assert!(world.fs.bytes("/install/new.exe").is_some());
+        }
+    }
+}
+
+#[test]
+fn launch_is_deferred_for_interactive_and_raw_arguments_survive() {
+    for ui in [UiMode::Interactive, UiMode::Passive, UiMode::Silent] {
+        let (mut world, mut plan) = World::setup();
+        plan.args.ui = ui;
+        plan.args.app_args = r#""a b" "/x""#.into();
+        plan.choices.launch_after = true;
+        let engine = Engine::new(vec![]);
+        world.execute(&engine, &plan).unwrap();
+        if ui == UiMode::Interactive {
+            assert!(world.commands.launches.is_empty());
+            engine.finish(&plan, &mut world.context());
+        }
+        assert_eq!(world.commands.launches.len(), 1);
+        assert_eq!(world.commands.launches[0].1, plan.args.app_args);
+    }
+}
+
+#[test]
+fn rollback_failure_keeps_recoverable_backups_and_reports_paths() {
+    let (mut world, plan) = World::upgrade();
+    let tx = apply(&mut world, &plan).unwrap();
+    world.fs.fail_at = Some(world.fs.calls.len() + 1);
+    let failures = tx.rollback(&mut world.fs, &mut world.events);
+    assert!(!failures.is_empty());
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.path.ends_with("install-manifest.json"))
+    );
+    assert!(
+        world
+            .fs
+            .bytes("/install/.nyanpasu-txn-0/backup/install-manifest.json")
+            .is_some()
+    );
+    assert!(world.fs.bytes("/install/old.exe").is_some());
+    assert_eq!(
+        world.fs.bytes("/install/user.txt"),
+        Some(b"user data".as_slice())
+    );
+}
+
+#[test]
+fn post_commit_cleanup_failure_does_not_undo_the_new_installation() {
+    let (mut world, plan) = World::upgrade();
+    let tx = apply(&mut world, &plan).unwrap();
+    world.fs.fail_at = Some(world.fs.calls.len() + 1);
+    let warnings = tx.commit(&mut world.fs);
+    assert_eq!(warnings.len(), 1);
+    assert!(world.fs.bytes("/install/new.exe").is_some());
+    assert!(world.fs.bytes("/install/install-manifest.json").is_some());
+    assert!(world.fs.bytes("/install/old.exe").is_none());
+}
+
+#[test]
+fn uninstall_faults_restore_files_registry_and_shortcuts() {
+    let (mut baseline, mut plan) = World::upgrade();
+    plan.mode = Mode::Uninstall;
+    plan.update = false;
+    let old = plan.previous_files();
+    let tx = Transaction::apply(
+        &mut baseline.fs,
+        &mut baseline.payload,
+        &mut baseline.events,
+        transaction::ChangeSet {
+            root: &plan.choices.directory,
+            files: &[],
+            old_files: &old,
+            new_record: None,
+        },
+    )
+    .unwrap();
+    let count = baseline.fs.calls.len();
+    tx.commit(&mut baseline.fs);
+    for fail_at in 1..=count {
+        let (mut world, _) = World::upgrade();
+        let before = world.fs.snapshot();
+        world.fs.fail_at = Some(fail_at);
+        assert!(
+            world.execute(&Engine::new(vec![]), &plan).is_err(),
+            "{fail_at}"
+        );
+        assert_eq!(world.fs.snapshot(), before, "{fail_at}");
+    }
+    for fail_at in 1..=2 {
+        let (mut world, _) = World::upgrade();
+        let before = world.fs.snapshot();
+        let registry = world.registry.keys.clone();
+        let links = world.shell.links.clone();
+        world.shell.fail_at = Some(fail_at);
+        assert!(world.execute(&Engine::new(vec![]), &plan).is_err());
+        assert_eq!(world.fs.snapshot(), before);
+        assert_eq!(world.registry.keys, registry);
+        assert_eq!(world.shell.links, links);
+    }
+}
+
+struct TracePlugin {
+    name: &'static str,
+    fail: bool,
+}
+impl Plugin for TracePlugin {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn on(&self, phase: Phase, _: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError> {
+        cx.events
+            .emit(Event::UnknownOption(format!("{}:{phase:?}", self.name)));
+        if self.fail {
+            Err(Box::new(injected()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn plugin_registration_order_and_first_abort_are_deterministic() {
+    let (mut world, plan) = World::setup();
+    let engine = Engine::new(vec![
+        Box::new(TracePlugin {
+            name: "one",
+            fail: false,
+        }),
+        Box::new(TracePlugin {
+            name: "two",
+            fail: true,
+        }),
+        Box::new(TracePlugin {
+            name: "three",
+            fail: false,
+        }),
+    ]);
+    assert!(engine.initialize(&plan, &mut world.context()).is_err());
+    let visited: Vec<_> = world
+        .events
+        .events
+        .iter()
+        .filter_map(|e| {
+            if let Event::UnknownOption(v) = e {
+                Some(v.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(visited, ["one:Init", "two:Init"]);
+    world.events.events.clear();
+    engine.finish(
+        &Plan {
+            choices: Choices {
+                launch_after: true,
+                ..plan.choices.clone()
+            },
+            ..plan
+        },
+        &mut world.context(),
+    );
+    let visited: Vec<_> = world
+        .events
+        .events
+        .iter()
+        .filter_map(|e| {
+            if let Event::UnknownOption(v) = e {
+                Some(v.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(visited, ["one:Launch", "two:Launch", "three:Launch"]);
+}
+
+#[test]
+fn invalid_plans_and_downgrades_fail_before_plugins_or_files() {
+    for case in 0..4 {
+        let (mut world, mut plan) = World::upgrade();
+        match case {
+            0 => {
+                plan.existing.as_mut().unwrap().version = "3.0.0".parse().unwrap();
+                plan.manifest.allow_downgrades = false;
+            }
+            1 => plan.manifest.files.retain(|f| f.path != "uninstall.exe"),
+            2 => plan.manifest.files[0].path = "../escape".into(),
+            3 => plan.choices.scope = Scope::AllUsers,
+            _ => unreachable!(),
+        }
+        assert!(
+            world
+                .execute(&Engine::new(plugins::builtins()), &plan)
+                .is_err()
+        );
+        assert!(world.fs.calls.is_empty());
+        assert!(world.processes.calls.is_empty());
+        assert!(world.events.events.is_empty());
+    }
+}
+
+#[test]
+fn process_death_at_every_file_move_recovers_before_the_next_run() {
+    let (mut baseline, plan) = World::upgrade();
+    let tx = apply(&mut baseline, &plan).unwrap();
+    let calls = baseline.fs.calls.clone();
+    drop(tx);
+    for (index, operation) in calls.iter().enumerate().filter(|(_, op)| **op == "rename") {
+        let (mut world, plan) = World::upgrade();
+        let before = world.fs.files.clone();
+        world.fs.die_at = Some(index + 1);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(&mut world, &plan)))
+                .is_err(),
+            "{operation}"
+        );
+        transaction::recover_stale(&mut world.fs, &plan.choices.directory, &mut world.events)
+            .unwrap();
+        assert_eq!(world.fs.files, before, "crash at {index}");
+        world.execute(&Engine::new(vec![]), &plan).unwrap();
+    }
+}
+
+#[test]
+fn committed_locked_backup_never_blocks_a_later_transaction() {
+    let (mut world, plan) = World::upgrade();
+    let tx = apply(&mut world, &plan).unwrap();
+    tx.mark_committed(&mut world.fs).unwrap();
+    world.fs.locked_tree = Some("/install/.nyanpasu-txn-0/backup/old.exe".into());
+    assert!(!tx.commit(&mut world.fs).is_empty());
+    world.execute(&Engine::new(vec![]), &plan).unwrap();
+    assert!(world.fs.bytes("/install/new.exe").is_some());
+    assert!(world.events.events.iter().any(|e| matches!(
+        e,
+        Event::Warning {
+            plugin: "StaleTransactionCleanup",
+            ..
+        }
+    )));
+    world.fs.locked_tree = None;
+    transaction::recover_stale(&mut world.fs, &plan.choices.directory, &mut world.events).unwrap();
+    assert!(world.fs.bytes("/install/new.exe").is_some());
+}
+
+#[test]
+fn bare_uninstaller_uses_only_record_identity_and_options() {
+    let (mut world, mut plan) = World::upgrade();
+    plan.manifest.plugins.service = Some(ServiceOptions {
+        path: "{ProgramData}/b2/service.exe".into(),
+        data_dir: "{ProgramData}/b2".into(),
+    });
+    world.execute(&Engine::new(vec![]), &plan).unwrap();
+    let record =
+        InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
+            .unwrap();
+    let spec = UninstallSpec::try_from(record).unwrap();
+    let removal = Plan::for_uninstall(&spec, Args::default(), plan.choices.clone());
+    assert!(removal.manifest.files.is_empty());
+    assert_eq!(removal.manifest.product, plan.manifest.product);
+    assert_eq!(
+        removal.manifest.plugins.installer_options(),
+        plan.manifest.plugins.installer_options()
+    );
+    world.payload.fail = true;
+    world
+        .execute(&Engine::new(plugins::builtins()), &removal)
+        .unwrap();
+    assert_eq!(world.fs.files.len(), 1);
+    assert!(world.fs.bytes("/install/user.txt").is_some());
+}
+
+#[test]
+fn malformed_scope_does_not_hide_other_scope_and_upgrade_is_not_update_mode() {
+    let (mut world, plan) = World::setup();
+    world.registry.keys.insert(
+        (
+            Hive::CurrentUser,
+            detect::uninstall_key(&plan.manifest.product),
+        ),
+        Key::new(),
+    );
+    let results = detect::detect(
+        &mut world.registry,
+        &mut world.fs,
+        &plan.manifest.product,
+        &mut world.events,
+    );
+    assert!(results[0].1.is_err());
+    assert!(results[1].1.as_ref().unwrap().is_none());
+    let (_, plan) = World::upgrade();
+    let wizard = Wizard::new(
+        Args::default(),
+        plan.existing.clone(),
+        plan.manifest.clone(),
+        defaults(),
+        Workflow::Setup,
+    )
+    .unwrap();
+    assert!(!Plan::from_wizard(&wizard).update);
+    let mut plan = plan;
+    plan.choices.directory = "/INSTALL".into();
+    world.execute(&Engine::new(vec![]), &plan).unwrap();
+}
+
+#[test]
+fn format_interop_streams_auxiliaries_and_maps_policy_without_payload_duplication() {
+    use nyanpasu_installer_core::payload::{Auxiliary, AuxiliaryReader, StreamPayload};
+    use nyanpasu_installer_format::{self as format, EntryKind, PayloadReader};
+    let (mut world, mut plan) = World::setup();
+    let contents = [
+        b"license text".as_slice(),
+        b"bootstrapper",
+        b"new executable",
+        b"new resource",
+        b"new stub",
+    ];
+    let mut wire = format::InstallManifest {
+        format_version: format::placeholder::FORMAT_VERSION,
+        product_name: plan.manifest.product.name.clone(),
+        version: plan.manifest.product.version.to_string(),
+        identifier: plan.manifest.product.identifier.clone(),
+        manufacturer: plan.manifest.product.manufacturer.clone(),
+        main_binary_name: plan.manifest.product.main_binary.clone(),
+        install_mode: format::InstallMode::PerMachine,
+        allow_downgrades: true,
+        webview2: format::WebView2Mode::Embed,
+        installer: plan.manifest.plugins.installer_options(),
+        entries: vec![],
+    };
+    for ((name, kind), bytes) in [
+        ("license.txt", EntryKind::License),
+        ("bootstrapper.exe", EntryKind::WebView2Bootstrapper),
+        ("new.exe", EntryKind::InstalledFile),
+        ("resources/item.dat", EntryKind::InstalledFile),
+        ("uninstall.exe", EntryKind::InstalledFile),
+    ]
+    .into_iter()
+    .zip(contents)
+    {
+        wire.entries.push(format::Entry {
+            path: name.into(),
+            kind,
+            len: bytes.len() as u64,
+            sha256: Sha256::digest(bytes).into(),
+        });
+    }
+    let mut index = 0;
+    let bytes = format::write_payload(Vec::new(), &wire, |_| {
+        let bytes = contents[index];
+        index += 1;
+        Ok(std::io::Cursor::new(bytes))
+    })
+    .unwrap();
+    let mut auxiliary =
+        AuxiliaryReader(|| PayloadReader::new(bytes.as_slice()).map_err(io::Error::other));
+    assert_eq!(
+        auxiliary
+            .read(EntryKind::WebView2Bootstrapper)
+            .unwrap()
+            .unwrap(),
+        b"bootstrapper"
+    );
+    assert_eq!(
+        auxiliary.read(EntryKind::License).unwrap().unwrap(),
+        b"license text"
+    );
+    plan.manifest = Manifest::try_from(&wire).unwrap();
+    plan.choices.scope = Scope::AllUsers;
+    assert_eq!(plan.manifest.install_mode, InstallMode::AllUsers);
+    assert!(plan.manifest.has_license);
+    assert_eq!(plan.manifest.files.len(), 3);
+    let mut payload = StreamPayload::new(PayloadReader::new(bytes.as_slice()).unwrap());
+    Engine::new(plugins::builtins())
+        .execute(&plan, &mut world.context(), &mut payload)
+        .unwrap();
+    assert_eq!(world.webview.installs, [WebViewMode::Embed]);
+    assert!(payload.finish().is_err()); // the format reader's consuming finish was used
+    let record =
+        InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
+            .unwrap();
+    assert_eq!(record.scope, Scope::AllUsers);
+    assert_eq!(record.installer, wire.installer);
+    assert_eq!(record.identifier, wire.identifier);
+    assert_eq!(record.product_name, wire.product_name);
+}
+
+#[test]
+fn corrupt_record_uninstall_first_never_runs_the_bare_stub_as_legacy_nsis() {
+    let (mut world, mut plan) = World::upgrade();
+    plan.existing.as_mut().unwrap().kind = InstallKind::KnownFiles;
+    plan.update = false;
+    plan.choices.maintenance = Maintenance::UninstallFirst;
+    world
+        .execute(&Engine::new(plugins::builtins()), &plan)
+        .unwrap();
+    assert!(world.commands.legacy.is_empty());
+    assert!(world.fs.bytes("/install/new.exe").is_some());
+}
+
+mod sessions {
+    use super::*;
+    use nyanpasu_installer_core::session::{
+        self, Elevation, Environment, InstallerClient, Log, LogLine, MonotonicClock, Ports,
+        Session, Snapshot,
+    };
+    use std::sync::{Arc, Mutex, mpsc};
+    #[derive(Clone)]
+    struct SharedFs(Arc<Mutex<MemoryFs>>);
+    struct SharedWriter {
+        fs: SharedFs,
+        path: String,
+    }
+    impl Write for SharedWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.fs
+                .0
+                .lock()
+                .unwrap()
+                .files
+                .get_mut(&self.path)
+                .unwrap()
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Fs for SharedFs {
+        fn lock_install(&mut self, _: &Path) -> io::Result<()> {
+            Ok(())
+        }
+        fn children(&mut self, p: &Path) -> io::Result<Vec<PathBuf>> {
+            self.0.lock().unwrap().children(p)
+        }
+        fn work_dir(&mut self, p: &Path) -> io::Result<PathBuf> {
+            self.0.lock().unwrap().work_dir(p)
+        }
+        fn normalize(&mut self, p: &Path) -> io::Result<PathBuf> {
+            self.0.lock().unwrap().normalize(p)
+        }
+        fn exists(&mut self, p: &Path) -> io::Result<bool> {
+            self.0.lock().unwrap().exists(p)
+        }
+        fn read_file(&mut self, p: &Path) -> io::Result<Option<Vec<u8>>> {
+            self.0.lock().unwrap().read_file(p)
+        }
+        fn validate_path(&mut self, r: &Path, p: &str) -> io::Result<()> {
+            self.0.lock().unwrap().validate_path(r, p)
+        }
+        fn create_dir(&mut self, p: &Path) -> io::Result<()> {
+            self.0.lock().unwrap().create_dir(p)
+        }
+        fn create_file(&mut self, p: &Path) -> io::Result<Box<dyn Write + '_>> {
+            self.0.lock().unwrap().files.insert(path_key(p), vec![]);
+            Ok(Box::new(SharedWriter {
+                fs: self.clone(),
+                path: path_key(p),
+            }))
+        }
+        fn write_file(&mut self, p: &Path, r: &mut dyn Read) -> io::Result<()> {
+            self.0.lock().unwrap().write_file(p, r)
+        }
+        fn rename(&mut self, a: &Path, b: &Path) -> io::Result<()> {
+            self.0.lock().unwrap().rename(a, b)
+        }
+        fn remove_file(&mut self, p: &Path) -> io::Result<()> {
+            self.0.lock().unwrap().remove_file(p)
+        }
+        fn remove_empty_dir(&mut self, p: &Path) -> io::Result<()> {
+            self.0.lock().unwrap().remove_empty_dir(p)
+        }
+        fn remove_tree(&mut self, p: &Path) -> io::Result<()> {
+            self.0.lock().unwrap().remove_tree(p)
+        }
+    }
+    struct FakeEnvironment {
+        writable: bool,
+    }
+    impl Environment for FakeEnvironment {
+        fn access(&mut self, _: &Path) -> io::Result<Access> {
+            Ok(Access {
+                directory_writable: self.writable,
+                elevated: false,
+            })
+        }
+        fn normalize(&mut self, p: &Path) -> io::Result<PathBuf> {
+            Ok(path_key(p).into())
+        }
+    }
+    struct FakeElevation(Arc<Mutex<Vec<String>>>);
+    impl Elevation for FakeElevation {
+        fn relaunch(&mut self, raw: &str) -> io::Result<i32> {
+            self.0.lock().unwrap().push(raw.into());
+            Ok(17)
+        }
+    }
+    struct MemoryLog(Arc<Mutex<Vec<LogLine>>>);
+    impl Log for MemoryLog {
+        fn open(&mut self, product: &str) -> io::Result<PathBuf> {
+            Ok(format!("/temp/{product}-installer.log").into())
+        }
+        fn append(&mut self, line: &LogLine) -> io::Result<()> {
+            self.0.lock().unwrap().push(line.clone());
+            Ok(())
+        }
+    }
+    struct Harness {
+        client: InstallerClient,
+        updates: mpsc::Receiver<Snapshot>,
+        fs: Arc<Mutex<MemoryFs>>,
+        elevation: Arc<Mutex<Vec<String>>>,
+        log: Arc<Mutex<Vec<LogLine>>>,
+    }
+    impl Harness {
+        fn spawn(world: World, plan: Plan, engine: Engine, writable: bool) -> Self {
+            let fs = Arc::new(Mutex::new(world.fs));
+            let elevation = Arc::new(Mutex::new(vec![]));
+            let log = Arc::new(Mutex::new(vec![]));
+            let workflow = if plan.mode == Mode::Uninstall {
+                Workflow::Uninstall
+            } else {
+                Workflow::Setup
+            };
+            let args = Args {
+                directory: Some(plan.choices.directory.clone()),
+                scope: Some(plan.choices.scope),
+                ..plan.args
+            };
+            let wizard =
+                Wizard::new(args, plan.existing, plan.manifest, defaults(), workflow).unwrap();
+            let ports = Ports {
+                initial_events: world.events.events,
+                fs: Box::new(SharedFs(fs.clone())),
+                registry: Box::new(world.registry),
+                shell: Box::new(world.shell),
+                processes: Box::new(world.processes),
+                commands: Box::new(world.commands),
+                folders: Box::new(world.folders),
+                webview: Box::new(world.webview),
+                payload: Box::new(world.payload),
+                elevation: Box::new(FakeElevation(elevation.clone())),
+                license_text: None,
+            };
+            let client = Session::spawn(
+                wizard,
+                ports,
+                engine,
+                Box::new(FakeEnvironment { writable }),
+                Box::new(MemoryLog(log.clone())),
+                Box::new(MonotonicClock::default()),
+            )
+            .unwrap();
+            let updates = client.subscribe();
+            Self {
+                client,
+                updates,
+                fs,
+                elevation,
+                log,
+            }
+        }
+        fn until(&self, predicate: impl Fn(&Snapshot) -> bool) -> Snapshot {
+            let mut revision = 0;
+            loop {
+                let s = self
+                    .updates
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("session stalled");
+                assert!(s.revision >= revision);
+                revision = s.revision;
+                if predicate(&s) {
+                    return s;
+                }
+            }
+        }
+        fn start(&self) {
+            self.until(|s| s.ready && !s.busy);
+            match self.client.snapshot().screen {
+                Screen::Welcome => self.client.quick_install().unwrap(),
+                Screen::Uninstall => self.client.next().unwrap(),
+                _ => {}
+            }
+            if self.client.snapshot().screen == Screen::Maintenance {
+                self.client.next().unwrap();
+            }
+            self.client.start().unwrap();
+        }
+    }
+    #[test]
+    fn install_and_finish_publish_complete_revisioned_snapshots_and_log() {
+        let (world, plan) = World::setup();
+        let h = Harness::spawn(world, plan, Engine::new(plugins::builtins()), true);
+        h.start();
+        let done = h.until(|s| s.exit_code.is_some());
+        assert_eq!(done.screen, Screen::Finished);
+        assert_eq!(done.progress, 1.0);
+        assert!(done.can_finish);
+        assert!(!done.can_cancel);
+        assert!(
+            done.steps
+                .iter()
+                .all(|s| s.state == session::StepState::Complete)
+        );
+        assert!(h.fs.lock().unwrap().bytes("/install/new.exe").is_some());
+        assert!(
+            h.log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| matches!(l, LogLine::Completed { exit_code: 0 }))
+        );
+        assert!(h.client.set_desktop_shortcut(false).is_err());
+        h.client.set_launch_after(false).unwrap();
+        h.client.finish().unwrap();
+        h.until(|s| s.should_close);
+    }
+    #[test]
+    fn update_prompt_blocks_worker_until_matching_answer() {
+        let (mut world, mut plan) = World::upgrade();
+        plan.args.update = true;
+        world.processes.running.push("test-core.exe".into());
+        let before = world.fs.files.clone();
+        let h = Harness::spawn(world, plan, Engine::new(plugins::builtins()), true);
+        h.start();
+        let prompt = h.until(|s| s.pending_prompt.is_some());
+        assert!(prompt.location_locked);
+        assert_eq!(prompt.relation, Some(detect::VersionRelation::Upgrade));
+        assert_eq!(h.fs.lock().unwrap().files, before);
+        let id = prompt.pending_prompt.unwrap().id;
+        assert!(h.client.answer(id + 1, Answer::Terminate).is_err());
+        h.client.answer(id, Answer::Terminate).unwrap();
+        let done = h.until(|s| s.exit_code.is_some());
+        assert_eq!(done.exit_code, Some(0));
+    }
+    #[test]
+    fn failure_rolls_back_before_failed_snapshot() {
+        let (world, plan) = World::upgrade();
+        let before = world.fs.snapshot();
+        let h = Harness::spawn(
+            world,
+            plan,
+            Engine::new(vec![Box::new(FailPhase(Phase::AfterFiles))]),
+            true,
+        );
+        h.start();
+        let done = h.until(|s| s.exit_code.is_some());
+        assert_eq!(done.screen, Screen::Failed);
+        assert_eq!(done.failure.unwrap().kind, FailureKind::Installation);
+        assert_eq!(h.fs.lock().unwrap().snapshot(), before);
+    }
+    #[test]
+    fn uninstall_and_silent_runner_work_without_a_payload() {
+        let (mut world, plan) = World::upgrade();
+        world.execute(&Engine::new(vec![]), &plan).unwrap();
+        let record =
+            InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
+                .unwrap();
+        let spec = UninstallSpec::try_from(record).unwrap();
+        let plan = Plan::for_uninstall(
+            &spec,
+            Args {
+                ui: UiMode::Silent,
+                ..Args::default()
+            },
+            plan.choices,
+        );
+        world.payload.fail = true;
+        let h = Harness::spawn(world, plan, Engine::new(plugins::builtins()), true);
+        assert_eq!(session::run_headless(&h.client), 0);
+        assert_eq!(h.fs.lock().unwrap().files.len(), 1);
+        assert!(h.fs.lock().unwrap().bytes("/install/user.txt").is_some());
+    }
+    #[test]
+    fn only_all_users_elevates_and_forwards_exit_code() {
+        for scope in Scope::iter() {
+            let (world, mut plan) = World::setup();
+            plan.choices.scope = scope;
+            let h = Harness::spawn(world, plan, Engine::new(vec![]), false);
+            h.start();
+            if scope == Scope::AllUsers {
+                let done = h.until(|s| s.exit_code.is_some());
+                assert_eq!(done.exit_code, Some(17));
+                assert!(done.should_close);
+                let command = h.elevation.lock().unwrap()[0].clone();
+                assert_eq!(
+                    Args::parse(&command).unwrap().elevated.unwrap().scope,
+                    scope
+                );
+            } else {
+                let snapshot = h.client.snapshot();
+                assert!(snapshot.directory_unwritable);
+                assert_eq!(snapshot.screen, Screen::Options);
+                assert!(h.elevation.lock().unwrap().is_empty());
+            }
+            assert!(h.fs.lock().unwrap().files.is_empty());
+        }
+    }
+    #[test]
+    fn stale_transaction_recovers_during_init_before_frontend_is_ready() {
+        let (mut world, plan) = World::upgrade();
+        let before = world.fs.files.clone();
+        let tx = apply(&mut world, &plan).unwrap();
+        drop(tx); // process dies after placement
+        let h = Harness::spawn(world, plan, Engine::new(vec![]), true);
+        h.until(|s| s.ready);
+        assert_eq!(h.fs.lock().unwrap().files, before);
+        h.client.quick_install().unwrap();
+        h.client.next().unwrap();
+        h.client.start().unwrap();
+        assert_eq!(h.until(|s| s.exit_code.is_some()).exit_code, Some(0));
+    }
+    #[test]
+    fn silent_unwritable_user_directory_fails_without_elevation() {
+        let (world, mut plan) = World::setup();
+        plan.args.ui = UiMode::Silent;
+        let h = Harness::spawn(world, plan, Engine::new(vec![]), false);
+        assert_eq!(session::run_headless(&h.client), 1);
+        assert_eq!(
+            h.client.snapshot().failure.unwrap().kind,
+            FailureKind::DirectoryUnwritable
+        );
+        assert!(h.elevation.lock().unwrap().is_empty());
+    }
+
+    struct PauseAfterFiles {
+        reached: mpsc::Sender<()>,
+        resume: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Plugin for PauseAfterFiles {
+        fn name(&self) -> &'static str {
+            "PauseAfterFiles"
+        }
+        fn on(&self, phase: Phase, _: &Plan, _: &mut Context<'_>) -> Result<(), PluginError> {
+            if phase == Phase::AfterFiles {
+                self.reached.send(()).unwrap();
+                self.resume.lock().unwrap().recv().unwrap();
+            }
+            Ok(())
+        }
+    }
+    #[test]
+    fn cancellation_before_commit_rolls_back_on_the_worker() {
+        let (world, plan) = World::upgrade();
+        let before = world.fs.snapshot();
+        let (reached_tx, reached_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let h = Harness::spawn(
+            world,
+            plan,
+            Engine::new(vec![Box::new(PauseAfterFiles {
+                reached: reached_tx,
+                resume: Mutex::new(resume_rx),
+            })]),
+            true,
+        );
+        h.start();
+        reached_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        h.client.cancel().unwrap();
+        resume_tx.send(()).unwrap();
+        let done = h.until(|s| s.exit_code.is_some());
+        assert_eq!(done.failure.unwrap().kind, FailureKind::Cancelled);
+        assert_eq!(h.fs.lock().unwrap().snapshot(), before);
+    }
+}

@@ -1,0 +1,288 @@
+//! Existing-install detection and semantic version precedence.
+
+use std::{cmp::Ordering, collections::BTreeMap, io, path::PathBuf};
+
+use semver::Version;
+use snafu::Snafu;
+use strum::EnumIter;
+
+use crate::{
+    model::{ExistingInstall, InstallKind, Product, Scope},
+    transaction::{Fs, RECORD_NAME},
+};
+
+/// Explicit registry views. Normal installer keys use the native 64-bit view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Hive {
+    CurrentUser,
+    LocalMachine,
+    LocalMachine32,
+    ClassesRoot,
+}
+
+impl From<Scope> for Hive {
+    fn from(scope: Scope) -> Self {
+        match scope {
+            Scope::CurrentUser => Self::CurrentUser,
+            Scope::AllUsers => Self::LocalMachine,
+        }
+    }
+}
+
+/// Registry values needed by the portable engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    String(String),
+    Dword(u32),
+    /// Preserve unrelated registry types when restoring a preference key.
+    Raw {
+        kind: u32,
+        bytes: Vec<u8>,
+    },
+}
+
+/// A complete value snapshot of a key. Installer-owned keys have no subkeys.
+pub type Key = BTreeMap<String, Value>;
+
+/// Reads/writes one key atomically; `None` deletes that key. Adapters must not
+/// delete siblings. Protocol trees are removed through `remove_tree` explicitly.
+pub trait Registry: Send {
+    fn read_key(&mut self, hive: Hive, path: &str) -> io::Result<Option<Key>>;
+    fn write_key(&mut self, hive: Hive, path: &str, key: Option<&Key>) -> io::Result<()>;
+    fn remove_value(&mut self, hive: Hive, path: &str, name: &str) -> io::Result<()>;
+    fn remove_tree(&mut self, hive: Hive, path: &str) -> io::Result<()>;
+}
+
+/// Registry detection failures preserve the relevant key/value or file path.
+#[derive(Debug, Snafu)]
+pub enum Error {
+    #[snafu(display("Cannot recover installation at {}", path.display()))]
+    Recover {
+        path: PathBuf,
+        source: crate::transaction::Error,
+    },
+    #[snafu(display("Cannot read {hive:?}\\{path}"))]
+    ReadRegistry {
+        hive: Hive,
+        path: String,
+        source: io::Error,
+    },
+    #[snafu(display("Missing {name} in {path}"))]
+    MissingValue { path: String, name: &'static str },
+    #[snafu(display("Invalid installed version {value}"))]
+    ParseVersion {
+        value: String,
+        source: semver::Error,
+    },
+    #[snafu(display("Cannot read installation record at {}", path.display()))]
+    ReadRecord { path: PathBuf, source: io::Error },
+    #[snafu(display("Unrecognized uninstaller {value}"))]
+    Uninstaller { value: String },
+}
+
+/// NSIS uses the product name, not the application identifier, as the key name.
+pub fn uninstall_key(product: &Product) -> String {
+    format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}",
+        product.name
+    )
+}
+
+/// Directory/language preference key, retained on ordinary uninstall.
+pub fn product_key(product: &Product) -> String {
+    format!(r"Software\{}\{}", product.manufacturer, product.name)
+}
+
+pub(crate) fn string(key: &Key, name: &str) -> Option<String> {
+    match key.get(name) {
+        Some(Value::String(v)) if !v.is_empty() => Some(v.clone()),
+        _ => None,
+    }
+}
+
+/// Independent result per scope; a malformed hive never hides the other install.
+pub fn detect(
+    registry: &mut dyn Registry,
+    fs: &mut dyn Fs,
+    product: &Product,
+    events: &mut dyn crate::events::Events,
+) -> Vec<(Scope, Result<Option<ExistingInstall>, Error>)> {
+    use strum::IntoEnumIterator;
+    Scope::iter()
+        .map(|scope| (scope, detect_scope(registry, fs, product, scope, events)))
+        .collect()
+}
+
+pub fn detect_scope(
+    registry: &mut dyn Registry,
+    fs: &mut dyn Fs,
+    product: &Product,
+    scope: Scope,
+    events: &mut dyn crate::events::Events,
+) -> Result<Option<ExistingInstall>, Error> {
+    let hive = scope.into();
+    let path = uninstall_key(product);
+    let Some(key) = registry
+        .read_key(hive, &path)
+        .map_err(|source| Error::ReadRegistry {
+            hive,
+            path: path.clone(),
+            source,
+        })?
+    else {
+        return Ok(None);
+    };
+    let pref_path = product_key(product);
+    let pref = registry
+        .read_key(hive, &pref_path)
+        .map_err(|source| Error::ReadRegistry {
+            hive,
+            path: pref_path,
+            source,
+        })?;
+    let required = |name| {
+        string(&key, name).ok_or_else(|| Error::MissingValue {
+            path: path.clone(),
+            name,
+        })
+    };
+    let directory = pref
+        .as_ref()
+        .and_then(|k| string(k, ""))
+        .or_else(|| string(&key, "InstallLocation"))
+        .ok_or_else(|| Error::MissingValue {
+            path: path.clone(),
+            name: "InstallLocation",
+        })?;
+    let directory = PathBuf::from(directory.trim_matches('"'));
+    let version_text = required("DisplayVersion")?;
+    let version = Version::parse(&version_text).map_err(|source| Error::ParseVersion {
+        value: version_text,
+        source,
+    })?;
+    let main_binary = string(&key, "MainBinaryName").unwrap_or_else(|| product.main_binary.clone());
+    if let Err(source) = crate::transaction::recover_stale(fs, &directory, events) {
+        if matches!(&source, crate::transaction::Error::File { source, .. } if source.kind() == io::ErrorKind::PermissionDenied)
+        {
+            events.emit(crate::events::Event::Warning {
+                phase: crate::engine::Phase::Init,
+                plugin: "DeferredRecovery",
+                technical: source.to_string(),
+            });
+        } else {
+            return Err(Error::Recover {
+                path: directory.clone(),
+                source,
+            });
+        }
+    }
+    let record_path = directory.join(RECORD_NAME);
+    let bytes = fs
+        .read_file(&record_path)
+        .map_err(|source| Error::ReadRecord {
+            path: record_path.clone(),
+            source,
+        })?;
+    let kind = if let Some(bytes) = bytes {
+        let record = nyanpasu_installer_format::InstallRecord::from_json(&bytes)
+            .map_err(io::Error::other)
+            .and_then(|record| {
+                crate::model::UninstallSpec::try_from(record).map_err(io::Error::other)
+            })
+            .and_then(|spec| {
+                if spec.product.name != product.name
+                    || spec.product.identifier != product.identifier
+                    || spec.product.manufacturer != product.manufacturer
+                    || spec.scope != scope
+                {
+                    Err(io::Error::other(
+                        "record identity does not match detected product/scope",
+                    ))
+                } else {
+                    Ok(spec.record)
+                }
+            });
+        match record {
+            Ok(record) => InstallKind::Recorded(Box::new(record)),
+            Err(error) => {
+                events.emit(crate::events::Event::Warning {
+                    phase: crate::engine::Phase::Init,
+                    plugin: "InstallRecord",
+                    technical: format!("{}: {error}", record_path.display()),
+                });
+                InstallKind::KnownFiles
+            }
+        }
+    } else {
+        let command = required("UninstallString")?;
+        let executable = if let Some(rest) = command.strip_prefix('"') {
+            rest.split('"').next().unwrap_or("")
+        } else {
+            command.trim()
+        };
+        let expected = directory
+            .join("uninstall.exe")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !executable
+            .replace('\\', "/")
+            .eq_ignore_ascii_case(&expected)
+        {
+            return Err(Error::Uninstaller { value: command });
+        }
+        InstallKind::Nsis
+    };
+    let (version, main_binary) = match &kind {
+        InstallKind::Recorded(record) => (
+            record
+                .product_version
+                .parse()
+                .expect("validated record version"),
+            record.main_binary_name.clone(),
+        ),
+        _ => (version, main_binary),
+    };
+    Ok(Some(ExistingInstall {
+        scope,
+        directory,
+        version,
+        main_binary,
+        kind,
+    }))
+}
+
+/// Maintenance relationship using SemVer precedence (build metadata is ignored).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter)]
+pub enum VersionRelation {
+    Upgrade,
+    Same,
+    Downgrade,
+}
+
+/// Prereleases compare according to SemVer, never lexically or as Windows versions.
+pub fn compare(installed: &Version, incoming: &Version) -> VersionRelation {
+    match incoming.cmp_precedence(installed) {
+        Ordering::Less => VersionRelation::Downgrade,
+        Ordering::Equal => VersionRelation::Same,
+        Ordering::Greater => VersionRelation::Upgrade,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn semver_precedence() {
+        for (old, new, relation) in [
+            ("2.0.0-rc.2", "2.0.0-rc.10", VersionRelation::Upgrade),
+            ("2.0.0-alpha+abc", "2.0.0-alpha+xyz", VersionRelation::Same),
+            ("2.0.0", "2.0.0-rc.2", VersionRelation::Downgrade),
+            ("2.0.0-alpha+abc", "2.0.0-rc.2", VersionRelation::Upgrade),
+        ] {
+            assert_eq!(
+                compare(&old.parse().unwrap(), &new.parse().unwrap()),
+                relation
+            );
+        }
+    }
+}

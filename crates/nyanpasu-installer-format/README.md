@@ -1,4 +1,4 @@
-# Installer format, version 1
+# Installer format, version 2
 
 The crate is portable and performs no filesystem or Windows API operations.
 Consumers supply `Read`/`Write` streams and extraction destinations through their
@@ -13,7 +13,7 @@ and reference it with `std::hint::black_box(&PAYLOAD_LOCATOR)`. The macro emits 
 | 0 | 8-byte distinctive magic |
 | 8 | little-endian u64 payload offset |
 | 16 | little-endian u64 compressed payload length |
-| 24 | little-endian u16 format version (1) |
+| 24 | little-endian u16 format version (2) |
 | 26 | little-endian u16 flags (0) |
 | 28 | 20 reserved zero bytes |
 
@@ -40,6 +40,6 @@ output after an error; a failed reader cannot continue.
 
 `InstallRecord::{from_json,to_json}` validate record versions and Windows-relative
 paths, including case collisions and file/directory conflicts. `from_manifest`
-records installed entries only; `from_known_nsis` accepts the consumer's resolved
+takes the actual scope and records full product identity/options plus installed entries only; `KnownNsisFileSet::paths` accepts the consumer's resolved
 main/sidecar/resource/fixed-runtime file set and adds `uninstall.exe`. The engine
 owns creation and removal of the record file itself.

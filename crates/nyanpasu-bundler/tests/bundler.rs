@@ -87,7 +87,7 @@ fn fixture() -> (TempDir, PackArgs) {
     })).unwrap());
     write(
         dir.path().join("installer.toml"),
-        "[processes]\nnames = ['installer-test.exe']\n[app-data]\ndirs = ['{AppData}/installer-test']\n",
+        "[processes]\nnames = ['installer-test.exe']\n[app-data]\ndirs = ['{AppData}/installer-test']\n[integrations]\nrun-value = 'Installer Test Run'\nprotocols = ['installer-test']\n",
     );
     write(
         dir.path().join("app/test-app.exe"),
@@ -178,6 +178,14 @@ fn end_to_end_all_variants_and_signing_order() {
     assert_eq!(
         manifest.installer.app_data.dirs,
         ["{AppData}/installer-test"]
+    );
+    assert_eq!(
+        manifest.installer.integrations.run_value.as_deref(),
+        Some("Installer Test Run")
+    );
+    assert_eq!(
+        manifest.installer.integrations.protocols,
+        ["installer-test"]
     );
     assert_eq!(manifest.webview2, WebView2Mode::Download);
     assert_eq!(files["resources/sub/日本語.txt"], b"resource");

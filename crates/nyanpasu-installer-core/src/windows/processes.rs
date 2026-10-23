@@ -1,0 +1,250 @@
+use super::{Handle, WindowsFs, wait_for_pid, wide, win};
+use crate::{model::Scope, plugins::Processes};
+use std::{
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_FILES},
+        System::{
+            Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId, RestartManager::*,
+            Threading::*,
+        },
+    },
+    core::{PCWSTR, PWSTR},
+};
+#[derive(Default)]
+pub struct WindowsProcesses;
+fn session(pid: u32) -> io::Result<u32> {
+    let mut id = 0;
+    unsafe { ProcessIdToSessionId(pid, &mut id) }.map_err(io::Error::other)?;
+    Ok(id)
+}
+fn permitted(pid: u32, scope: Scope) -> bool {
+    pid != std::process::id()
+        && (scope == Scope::AllUsers
+            || session(pid)
+                .ok()
+                .zip(session(std::process::id()).ok())
+                .is_some_and(|(a, b)| a == b))
+}
+fn processes() -> io::Result<Vec<(u32, String)>> {
+    unsafe {
+        let snapshot =
+            Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(io::Error::other)?);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut result = vec![];
+        let mut next = Process32FirstW(snapshot.0, &mut entry);
+        loop {
+            match next {
+                Ok(()) => {}
+                Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => break,
+                Err(e) => return Err(io::Error::other(e)),
+            }
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            result.push((
+                entry.th32ProcessID,
+                String::from_utf16_lossy(&entry.szExeFile[..len]),
+            ));
+            next = Process32NextW(snapshot.0, &mut entry);
+        }
+        Ok(result)
+    }
+}
+fn image(handle: &Handle) -> io::Result<std::path::PathBuf> {
+    let mut name = vec![0u16; 32768];
+    let mut len = name.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(
+            handle.0,
+            PROCESS_NAME_WIN32,
+            PWSTR(name.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .map_err(io::Error::other)?;
+    Ok(String::from_utf16_lossy(&name[..len as usize]).into())
+}
+struct Restart(u32);
+impl Drop for Restart {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = RmEndSession(self.0);
+        }
+    }
+}
+impl Restart {
+    fn new(directory: &Path) -> io::Result<Self> {
+        fn files(dir: &Path, out: &mut Vec<Vec<u16>>) -> io::Result<()> {
+            WindowsFs::reject_reparse(dir)?;
+            if !dir.try_exists()? {
+                return Ok(());
+            }
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                WindowsFs::reject_reparse(&path)?;
+                if path.file_name().is_some_and(|n| {
+                    n.to_string_lossy()
+                        .starts_with(crate::transaction::TXN_PREFIX)
+                        || n == crate::transaction::LOCK_NAME
+                }) {
+                    continue;
+                }
+                if path.is_dir() {
+                    files(&path, out)?;
+                } else {
+                    out.push(wide(path));
+                }
+            }
+            Ok(())
+        }
+        let mut names = vec![];
+        files(directory, &mut names)?;
+        let mut handle = 0;
+        let mut key = [0u16; 33];
+        win(unsafe { RmStartSession(&mut handle, None, PWSTR(key.as_mut_ptr())) })?;
+        let result = Self(handle);
+        for chunk in names.chunks(1024) {
+            let pointers: Vec<_> = chunk.iter().map(|v| PCWSTR(v.as_ptr())).collect();
+            win(unsafe { RmRegisterResources(result.0, Some(&pointers), None, None) })?;
+        }
+        Ok(result)
+    }
+    fn list(&self) -> io::Result<Vec<RM_PROCESS_INFO>> {
+        let mut needed = 0;
+        let mut count = 0;
+        let mut reasons = 0;
+        let mut list = vec![];
+        loop {
+            let code = unsafe {
+                RmGetList(
+                    self.0,
+                    &mut needed,
+                    &mut count,
+                    if list.is_empty() {
+                        None
+                    } else {
+                        Some(list.as_mut_ptr())
+                    },
+                    &mut reasons,
+                )
+            };
+            if code == ERROR_MORE_DATA {
+                list.resize(needed as usize, RM_PROCESS_INFO::default());
+                count = needed;
+                continue;
+            }
+            win(code)?;
+            list.truncate(count as usize);
+            return Ok(list);
+        }
+    }
+}
+impl Processes for WindowsProcesses {
+    fn wait_for_exit(
+        &mut self,
+        executable: &Path,
+        scope: Scope,
+        timeout: Duration,
+    ) -> io::Result<bool> {
+        use crate::transaction::Fs;
+        let start = Instant::now();
+        for (pid, _) in processes()? {
+            if !permitted(pid, scope) {
+                continue;
+            }
+            let Ok(handle) =
+                (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+            else {
+                continue;
+            };
+            let handle = Handle(handle);
+            if let Ok(path) = image(&handle)
+                && WindowsFs::default().same_directory(&path, executable)?
+                && !wait_for_pid(pid, timeout.saturating_sub(start.elapsed()))?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    fn locking(&mut self, directory: &Path, scope: Scope) -> io::Result<Vec<String>> {
+        Ok(Restart::new(directory)?
+            .list()?
+            .into_iter()
+            .filter(|p| permitted(p.Process.dwProcessId, scope))
+            .map(|p| {
+                String::from_utf16_lossy(
+                    &p.strAppName[..p
+                        .strAppName
+                        .iter()
+                        .position(|c| *c == 0)
+                        .unwrap_or(p.strAppName.len())],
+                )
+            })
+            .collect())
+    }
+    fn running(&mut self, names: &[String], scope: Scope) -> io::Result<Vec<String>> {
+        Ok(processes()?
+            .into_iter()
+            .filter(|(pid, name)| {
+                permitted(*pid, scope) && names.iter().any(|n| n.eq_ignore_ascii_case(name))
+            })
+            .map(|(_, name)| name)
+            .collect())
+    }
+    fn close_locked(&mut self, directory: &Path, scope: Scope) -> io::Result<()> {
+        let restart = Restart::new(directory)?;
+        for process in restart.list()? {
+            if process.Process.dwProcessId == std::process::id()
+                || !permitted(process.Process.dwProcessId, scope)
+            {
+                win(unsafe {
+                    RmAddFilter(
+                        restart.0,
+                        PCWSTR::null(),
+                        Some(&process.Process),
+                        PCWSTR::null(),
+                        RmNoShutdown,
+                    )
+                })?;
+            }
+        }
+        win(unsafe { RmShutdown(restart.0, 0, None) })
+    }
+    fn terminate(&mut self, names: &[String], scope: Scope) -> io::Result<()> {
+        for (pid, name) in processes()? {
+            if !permitted(pid, scope) || !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            let handle = Handle(
+                unsafe {
+                    OpenProcess(
+                        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                        false,
+                        pid,
+                    )
+                }
+                .map_err(io::Error::other)?,
+            );
+            // Recheck image after opening the handle: enumeration may race PID reuse.
+            if image(&handle)?
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))
+                && permitted(pid, scope)
+            {
+                unsafe { TerminateProcess(handle.0, 1) }.map_err(io::Error::other)?;
+            }
+        }
+        Ok(())
+    }
+}

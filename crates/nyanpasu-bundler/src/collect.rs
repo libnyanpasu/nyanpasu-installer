@@ -261,8 +261,13 @@ pub fn collect(
         let first = file.destination.split('/').next().unwrap().to_lowercase();
         if matches!(
             first.as_str(),
-            "uninstall.exe" | "install-manifest.json" | ".nyanpasu-staging" | ".nyanpasu-backup"
-        ) {
+            "uninstall.exe"
+                | "install-manifest.json"
+                | ".nyanpasu-staging"
+                | ".nyanpasu-backup"
+                | ".nyanpasu-installer.lock"
+        ) || first.starts_with(".nyanpasu-txn-")
+        {
             return Err(Error::ReservedPath {
                 path: file.destination.clone(),
             });

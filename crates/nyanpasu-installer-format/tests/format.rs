@@ -203,7 +203,7 @@ fn placeholder_unique_patch_read_and_trailing_signature() {
     assert!(Placeholder::read(&duplicate).is_err());
     assert!(Placeholder::patch(&mut duplicate, offset as u64, 7).is_err());
     assert!(Placeholder::read(&EMPTY_PLACEHOLDER[..10]).is_err());
-    bytes[9 + 24] = 2;
+    bytes[9 + 24] = 3;
     assert!(Placeholder::read(&bytes).is_err());
 }
 
@@ -232,24 +232,23 @@ fn seekable_locator_patching_and_wire_enum_values() {
 
 #[test]
 fn json_record_known_nsis_and_path_validation() {
-    let record = InstallRecord::from_manifest(&manifest()).unwrap();
+    let record = InstallRecord::from_manifest(&manifest(), Default::default()).unwrap();
     assert_eq!(record.installed_paths, ["test.exe", "resources/日本語.txt"]);
     assert_eq!(
         InstallRecord::from_json(&record.to_json().unwrap()).unwrap(),
         record
     );
-    let known = InstallRecord::from_known_nsis(
-        "1.0.0".into(),
-        KnownNsisFileSet {
-            main_binary_name: "old.exe".into(),
-            external_binaries: vec!["sidecar.exe".into()],
-            resources: vec!["resources/a.txt".into()],
-            fixed_webview2_files: vec!["WebView2/runtime.dll".into()],
-        },
-    )
-    .unwrap();
-    assert_eq!(known.installed_paths.len(), 5);
+    let known = KnownNsisFileSet {
+        main_binary_name: "old.exe".into(),
+        external_binaries: vec!["sidecar.exe".into()],
+        resources: vec!["resources/a.txt".into()],
+        fixed_webview2_files: vec!["WebView2/runtime.dll".into()],
+    }
+    .paths();
+    assert_eq!(known.len(), 5);
     let mut record = record;
+    assert_eq!(record.product_name, "Test Product");
+    assert_eq!(record.identifier, "invalid.test.installer");
     record.format_version += 1;
     assert!(InstallRecord::from_json(&serde_json::to_vec(&record).unwrap()).is_err());
     for path in [
@@ -270,9 +269,7 @@ fn json_record_known_nsis_and_path_validation() {
         assert!(validate_relative_path(path).is_err(), "accepted {path}");
     }
     for paths in [vec!["a", "A"], vec!["a", "a/b"]] {
-        assert!(
-            InstallRecord::new("1".into(), paths.into_iter().map(str::to_owned).collect()).is_err()
-        );
+        assert!(nyanpasu_installer_format::manifest::validate_paths(paths).is_err());
     }
 }
 
@@ -309,4 +306,34 @@ fn empty_payload_large_entry_streaming_and_single_frame_boundary() {
             .windows(2)
             .all(|p| p[1].bytes_done - p[0].bytes_done <= 64 * 1024)
     );
+}
+
+#[test]
+fn uninstall_record_rejects_unknown_versions_and_unsafe_integration_identity() {
+    let mut m = manifest();
+    m.installer.integrations.run_value = Some("Test Run".into());
+    m.installer.integrations.protocols = vec!["test-scheme".into()];
+    m.installer.processes.names = vec!["test.exe".into()];
+    m.installer.service = Some(nyanpasu_installer_format::manifest::ServiceOptions {
+        path: "{ProgramData}/test/service.exe".into(),
+        data_dir: "{ProgramData}/test".into(),
+    });
+    m.installer.app_data.dirs = vec!["{AppData}/test".into()];
+    let record =
+        InstallRecord::from_manifest(&m, nyanpasu_installer_format::record::Scope::AllUsers)
+            .unwrap();
+    let decoded = InstallRecord::from_json(&record.to_json().unwrap()).unwrap();
+    assert_eq!(decoded.installer, m.installer);
+    assert_eq!(
+        decoded.scope,
+        nyanpasu_installer_format::record::Scope::AllUsers
+    );
+    for version in [0, 1, 3, u16::MAX] {
+        let mut record = record.clone();
+        record.format_version = version;
+        assert!(InstallRecord::from_json(&serde_json::to_vec(&record).unwrap()).is_err());
+    }
+    let mut record = record;
+    record.installer.integrations.protocols = vec!["../unrelated".into()];
+    assert!(record.to_json().is_err());
 }

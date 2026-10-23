@@ -2649,12 +2649,15 @@ version = "0.1.0"
 name = "nyanpasu-installer-core"
 version = "0.1.0"
 dependencies = [
+ "nyanpasu-installer-format",
  "semver",
  "serde",
  "serde_json",
  "sha2",
  "snafu",
  "strum 0.27.2",
+ "tempfile",
+ "windows",
 ]
 
 [[package]]

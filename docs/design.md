@@ -152,7 +152,7 @@ pub trait Plugin {
 
 | 插件                 | 阶段                               | 行为                                                                                                                                                                                                                                     | 来源                                               |
 | -------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `StopCoreViaService` | `StopApp`                          | 若 `%ProgramData%\nyanpasu-service\data\nyanpasu-service.exe` 存在，运行 `rpc stop-core`，失败只记录                                                                                                                                     | `installer.nsi:578-600`                            |
+| `StopCoreViaService` | `StopApp`、`BeforeUninstall`       | 若 `%ProgramData%\nyanpasu-service\data\nyanpasu-service.exe` 存在，运行 `rpc stop-core`，失败只记录                                                                                                                                     | `installer.nsi:578-600`                            |
 | `StopProcesses`      | `StopApp`、`BeforeUninstall`       | 先用 Restart Manager 关闭锁住安装目录文件的进程（Tauri 上游做法），再按名单查找并结束剩余进程；名单补齐当前缺漏的 `clash-rs-alpha.exe`、`meow.exe`、`meow-alpha.exe`；per-user 安装只处理当前用户会话；有界面时询问，`/P`、`/S` 直接结束 | `installer.nsi:526-575`；Tauri `utils.nsh#L24-L64` |
 | `RemoveService`      | `AfterUninstall`，非更新           | `nyanpasu-service.exe uninstall`（0/100/102 视为成功），失败不中止，再删除 `%ProgramData%\nyanpasu-service`                                                                                                                              | `installer.nsi:603-635`                            |
 | `RemoveIntegrations` | `AfterUninstall`，非更新           | 删除 HKCU / HKLM(WOW6432Node) `Run\Clash Nyanpasu`、HKCU 与 HKCR 下 `clash`、`clash-nyanpasu`                                                                                                                                            | `installer.nsi:638-647`                            |
@@ -177,8 +177,8 @@ pub trait Plugin {
   2. 把将被覆盖或删除的旧文件移入 `.nyanpasu-backup\`；
   3. 把 staging 中的文件 rename 到位；
   4. 写新的卸载清单后删除 backup。
-     任一步失败按 backup 恢复并清理 staging，安装目录回到原状。比 NSIS 的就地覆盖多出“失败可回滚”，且不像 Velopack 那样要求 `current\` 子目录布局（应用依赖 `current_exe()` 的父目录，布局不能变）。
-- 卸载清单 `install-manifest.json` 写在安装目录，记录本次安装的文件相对路径。更新时删除“旧清单有、新清单无”的文件；卸载只删清单内的文件与空目录，不 `RMDir /r` 安装目录，避免误删用户放进去的文件。从 NSIS 接管时没有旧清单，用当前 `externalBin` + `resources` + 主程序名构造一份“已知 NSIS 文件集”作为旧清单。
+     任一步失败按 backup 恢复并清理 staging，安装目录回到原状。每次事务使用唯一的工作目录（`.nyanpasu-txn-<id>\`，内含 staging、backup 与日志）；启动时发现上次遗留的工作目录：日志表明已提交则尽力清除，否则按 backup 恢复后清除，因此进程中途被杀或备份文件仍被占用都不会阻塞之后的更新。比 NSIS 的就地覆盖多出“失败可回滚”，且不像 Velopack 那样要求 `current\` 子目录布局（应用依赖 `current_exe()` 的父目录，布局不能变）。
+- 卸载清单 `install-manifest.json` 写在安装目录，记录本次安装的文件相对路径，以及卸载所需的全部产品信息（产品名、版本、identifier、manufacturer、主程序名、安装范围、`installer.toml` 的选项）。`uninstall.exe` 是不带载荷的 stub，只能从这份清单得知要卸载什么。更新时删除“旧清单有、新清单无”的文件；卸载只删清单内的文件与空目录，不 `RMDir /r` 安装目录，避免误删用户放进去的文件。从 NSIS 接管时没有旧清单，用当前 `externalBin` + `resources` + 主程序名构造一份“已知 NSIS 文件集”作为旧清单。
 
 ### 5.3 载荷内容
 
@@ -286,6 +286,10 @@ dirs = [
   '{AppData}/Clash Nyanpasu',
   '{LocalAppData}/Clash Nyanpasu'
 ]
+
+[integrations]  # RemoveIntegrations：非更新卸载时清理
+run-value = 'Clash Nyanpasu'          # HKCU / HKLM(WOW6432Node) Run 下的值名
+protocols = ['clash', 'clash-nyanpasu']  # HKCU\Software\Classes 与 HKCR 下的协议键
 ```
 
 插件本身编译在 stub 里；配置只决定开关与参数，写进 manifest 供运行时读取。`{ProgramData}` 等占位符在运行时按 Known Folder 解析。产品专有的路径与进程名全部来自配置，因此 E2E 可以用不同身份的测试产品在开发机上运行，而不会触及真实安装、服务或进程。

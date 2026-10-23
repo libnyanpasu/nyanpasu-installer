@@ -78,6 +78,20 @@ pub struct InstallerOptions {
     /// Known Folder placeholders remain unresolved until runtime.
     #[serde(default)]
     pub app_data: AppDataOptions,
+    /// Runtime-created registrations removed on ordinary uninstall.
+    #[serde(default)]
+    pub integrations: IntegrationOptions,
+}
+
+/// Optional runtime integration names; absent values disable cleanup.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct IntegrationOptions {
+    /// Autorun value name, independent of the display name.
+    pub run_value: Option<String>,
+    /// URL scheme names owned by the application.
+    #[serde(default)]
+    pub protocols: Vec<String>,
 }
 
 /// StopProcesses configuration.
@@ -159,6 +173,8 @@ pub enum Error {
     ValidateEntries { path: String },
     #[snafu(display("entry sizes overflow u64"))]
     SumLengths,
+    #[snafu(display("invalid product/config field {field}: {value:?}"))]
+    ValidateIdentity { field: &'static str, value: String },
 }
 
 /// Validate on every platform using Windows rules, including device names and ADS.
@@ -218,6 +234,55 @@ pub fn validate_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<()
     Ok(())
 }
 
+/// Validate names used as registry path components, executable names and URL schemes.
+pub fn validate_identity(
+    product: &str,
+    manufacturer: &str,
+    identifier: &str,
+    main: &str,
+    options: &InstallerOptions,
+) -> Result<(), Error> {
+    for (field, value) in [
+        ("product", product),
+        ("manufacturer", manufacturer),
+        ("identifier", identifier),
+        ("main-binary", main),
+    ] {
+        if value.is_empty() || value.contains(['/', '\\']) || value.chars().any(char::is_control) {
+            return Err(Error::ValidateIdentity {
+                field,
+                value: value.into(),
+            });
+        }
+    }
+    validate_relative_path(product)?;
+    validate_relative_path(main)?;
+    if let Some(value) = &options.integrations.run_value
+        && (value.is_empty() || value.chars().any(char::is_control))
+    {
+        return Err(Error::ValidateIdentity {
+            field: "run-value",
+            value: value.clone(),
+        });
+    }
+    for value in &options.integrations.protocols {
+        if !value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            || !value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+-.".contains(&c))
+        {
+            return Err(Error::ValidateIdentity {
+                field: "protocol",
+                value: value.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 impl InstallManifest {
     /// Validate version, paths and aggregate sizes before reading file contents.
     pub fn validate(&self) -> Result<(), Error> {
@@ -226,7 +291,13 @@ impl InstallManifest {
                 version: self.format_version,
             });
         }
-        validate_relative_path(&self.main_binary_name)?;
+        validate_identity(
+            &self.product_name,
+            &self.manufacturer,
+            &self.identifier,
+            &self.main_binary_name,
+            &self.installer,
+        )?;
         validate_paths(self.entries.iter().map(|e| e.path.as_str()))?;
         self.total_len()?;
         Ok(())

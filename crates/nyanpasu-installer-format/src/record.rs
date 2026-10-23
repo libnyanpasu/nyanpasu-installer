@@ -3,10 +3,21 @@
 use serde::{Deserialize, Serialize};
 use snafu::{ResultExt, Snafu};
 
-use crate::{EntryKind, InstallManifest, manifest, placeholder::FORMAT_VERSION};
+use crate::{EntryKind, InstallManifest, InstallerOptions, manifest};
 
 /// Name reserved for the engine's install record.
 pub const INSTALL_RECORD_NAME: &str = "install-manifest.json";
+
+/// Record layout is independent of the payload locator version.
+pub const RECORD_VERSION: u16 = 2;
+
+/// Actual installed scope (unlike the bundle's allowed scopes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, strum::EnumIter)]
+pub enum Scope {
+    #[default]
+    CurrentUser,
+    AllUsers,
+}
 
 /// Files owned by one installation; unrecorded user files must survive uninstall.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +26,18 @@ pub struct InstallRecord {
     pub format_version: u16,
     /// Installed product version.
     pub product_version: String,
+    /// Product display name and uninstall registry key.
+    pub product_name: String,
+    /// Shortcut AUMID.
+    pub identifier: String,
+    /// Registry manufacturer and publisher.
+    pub manufacturer: String,
+    /// Main executable, including extension.
+    pub main_binary_name: String,
+    /// Actual selected scope.
+    pub scope: Scope,
+    /// All plugin options required by the bare uninstaller.
+    pub installer: InstallerOptions,
     /// Installed file paths relative to the install directory.
     pub installed_paths: Vec<String>,
 }
@@ -47,52 +70,43 @@ pub enum Error {
 
 impl InstallRecord {
     /// Record only installed entries, excluding auxiliary bootstrapper/license.
-    pub fn from_manifest(manifest: &InstallManifest) -> Result<Self, Error> {
+    pub fn from_manifest(manifest: &InstallManifest, scope: Scope) -> Result<Self, Error> {
         manifest.validate().context(ValidatePathsSnafu)?;
-        Self::new(
-            manifest.version.clone(),
-            manifest
+        let record = Self {
+            format_version: RECORD_VERSION,
+            product_version: manifest.version.clone(),
+            product_name: manifest.product_name.clone(),
+            identifier: manifest.identifier.clone(),
+            manufacturer: manifest.manufacturer.clone(),
+            main_binary_name: manifest.main_binary_name.clone(),
+            scope,
+            installer: manifest.installer.clone(),
+            installed_paths: manifest
                 .entries
                 .iter()
-                .filter(|entry| entry.kind == EntryKind::InstalledFile)
-                .map(|entry| entry.path.clone())
+                .filter(|e| e.kind == EntryKind::InstalledFile)
+                .map(|e| e.path.clone())
                 .collect(),
-        )
-    }
-
-    /// Build a validated current-version record.
-    pub fn new(product_version: String, installed_paths: Vec<String>) -> Result<Self, Error> {
-        let record = Self {
-            format_version: FORMAT_VERSION,
-            product_version,
-            installed_paths,
         };
         record.validate()?;
         Ok(record)
     }
 
-    /// Construct the old file set without calling the old uninstaller.
-    pub fn from_known_nsis(
-        product_version: String,
-        files: KnownNsisFileSet,
-    ) -> Result<Self, Error> {
-        let mut paths = vec![files.main_binary_name, "uninstall.exe".to_owned()];
-        paths.extend(files.external_binaries);
-        paths.extend(files.resources);
-        paths.extend(files.fixed_webview2_files);
-        // The current resources can also explicitly contain WebView2 files.
-        paths.sort();
-        paths.dedup();
-        Self::new(product_version, paths)
-    }
-
     /// Reject unknown versions and unsafe or ambiguous Windows paths.
     pub fn validate(&self) -> Result<(), Error> {
-        if self.format_version != FORMAT_VERSION {
+        if self.format_version != RECORD_VERSION {
             return Err(Error::ReadVersion {
                 version: self.format_version,
             });
         }
+        manifest::validate_identity(
+            &self.product_name,
+            &self.manufacturer,
+            &self.identifier,
+            &self.main_binary_name,
+            &self.installer,
+        )
+        .context(ValidatePathsSnafu)?;
         manifest::validate_paths(self.installed_paths.iter().map(String::as_str))
             .context(ValidatePathsSnafu)
     }
@@ -108,5 +122,21 @@ impl InstallRecord {
     pub fn to_json(&self) -> Result<Vec<u8>, Error> {
         self.validate()?;
         serde_json::to_vec_pretty(self).context(EncodeSnafu)
+    }
+}
+
+impl KnownNsisFileSet {
+    /// One shared known-set helper, including old main name and uninstaller.
+    pub fn paths(self) -> Vec<String> {
+        let mut paths = std::collections::BTreeMap::new();
+        for path in [self.main_binary_name, "uninstall.exe".into()]
+            .into_iter()
+            .chain(self.external_binaries)
+            .chain(self.resources)
+            .chain(self.fixed_webview2_files)
+        {
+            paths.entry(path.to_lowercase()).or_insert(path);
+        }
+        paths.into_values().collect()
     }
 }
