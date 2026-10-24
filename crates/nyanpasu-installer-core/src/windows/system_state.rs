@@ -96,6 +96,9 @@ fn scm_remove(name: &str) -> io::Result<()> {
     Ok(())
 }
 impl State for WindowsState {
+    fn install_vc_runtime(&mut self, executable: &Path) -> io::Result<i32> {
+        super::vc_runtime::install(executable)
+    }
     fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf> {
         path.canonicalize()
     }

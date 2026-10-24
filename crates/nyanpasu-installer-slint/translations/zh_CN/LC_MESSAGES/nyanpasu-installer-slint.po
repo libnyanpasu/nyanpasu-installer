@@ -275,3 +275,18 @@ msgstr "是否继续卸载，并保留以下服务或系统集成？"
 
 msgid "Continue uninstalling"
 msgstr "继续卸载"
+
+msgid "Installing Visual C++ runtime"
+msgstr "正在安装 Visual C++ 运行库"
+
+msgid "A restart is recommended to finish installing the Visual C++ runtime."
+msgstr "建议重新启动计算机以完成 Visual C++ 运行库的安装。"
+
+msgid "Visual C++ runtime unavailable"
+msgstr "Visual C++ 运行库不可用"
+
+msgid "Continue without the Visual C++ runtime? Some cores and the service may not start."
+msgstr "是否在没有 Visual C++ 运行库的情况下继续？部分内核和服务可能无法启动。"
+
+msgid "Continue"
+msgstr "继续"

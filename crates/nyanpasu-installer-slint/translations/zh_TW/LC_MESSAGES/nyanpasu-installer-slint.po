@@ -275,3 +275,18 @@ msgstr "是否繼續解除安裝，並保留以下服務或系統整合？"
 
 msgid "Continue uninstalling"
 msgstr "繼續解除安裝"
+
+msgid "Installing Visual C++ runtime"
+msgstr "正在安裝 Visual C++ 執行階段"
+
+msgid "A restart is recommended to finish installing the Visual C++ runtime."
+msgstr "建議重新啟動電腦以完成 Visual C++ 執行階段的安裝。"
+
+msgid "Visual C++ runtime unavailable"
+msgstr "Visual C++ 執行階段無法使用"
+
+msgid "Continue without the Visual C++ runtime? Some cores and the service may not start."
+msgstr "是否在沒有 Visual C++ 執行階段的情況下繼續？部分核心與服務可能無法啟動。"
+
+msgid "Continue"
+msgstr "繼續"

@@ -220,7 +220,7 @@ python crates/nyanpasu-installer-e2e/sandbox/prepare-production.py `
   --tauri G:/Programs/Rust/clash-nyanpasu/backend/tauri/tauri.conf.json `
   --stub target/release/nyanpasu-installer.exe `
   --bundler target/release/nyanpasu-bundler.exe `
-  --vc-runtime '<Visual Studio>/VC/Redist/MSVC/14.51.36231/x64/Microsoft.VC145.CRT' `
+  --vc-redist '<Visual Studio>/VC/Redist/MSVC/14.51.36231/vc_redist.x64.exe' `
   --out target/e2e-sandbox/production/input-v2
 python crates/nyanpasu-installer-e2e/sandbox/run.py `
   --input target/e2e-sandbox/production/input-v2 `
@@ -273,8 +273,9 @@ Findings and limits:
   loader dialog. The official VC redistributable MSI also stalled in this guest
   (`update-09/redist-diagnostic.txt`). The successful simulation copies Microsoft's
   installed VC145 redistributable DLLs into **guest System32 only**. It does not
-  modify the released binaries or add them to the installer payload. Production
-  distribution still needs a decision about this app prerequisite.
+  modify the released binaries or add them to the installer payload. This was
+  the Card G workaround; Card H below replaces it with the signed redistributable
+  installed by the payload-derived dependency plugin.
 * Service `install --user <SID> --nyanpasu-data-dir ... --nyanpasu-config-dir ...
   --nyanpasu-app-dir ...` registers the service; it does not start it. The harness
   follows with the service's `start` command and verifies Running. The existing
@@ -308,3 +309,93 @@ Logs: `target/card-g-fmt-final.log`, `target/card-g-clippy-final.log`, `target/c
 `target/card-g-host-final.log`. A stale serde_json metadata ICE was resolved with
 `cargo clean -p serde_json --config "build.rustc-wrapper=''"`; the compiler reports
 are retained under `target/`. `target/e2e-sandbox/production/results.json` indexes the five successful scenarios and hashes the reviewed screenshots. No commit or push was made.
+
+## Card H — payload-derived Visual C++ v14 runtime
+
+The Card G commands above now build Card H's **embed** variant. Use a new input
+and evidence directory. Preparation hashes read-only release inputs, passes
+`--vc-redist embed=<path>` and asserts the bundler reports **14.51.0.0 (x64)**.
+The runtime installer is auxiliary and excluded from installed file hashes and
+uninstall records. For the updater-sized alternative pass `--vc-mode download`.
+No runtime installer or real-product executable is executed on the host.
+
+`production.ps1` no longer copies CRT DLLs into System32. In `update`/`tauri1`,
+it installs the signed redist inside the fresh guest before establishing the
+rc.1 baseline (rc.1's service also needs it), then checks our update's **skip** log.
+In `kill`/`foreign`/`interactive`, it first asserts the runtime registry key is
+absent, installs rc.2 with our installer, requires registry version >=14.51,
+launches `clash-rs --version` with exit 0, and runs `/S /UPDATE` to prove the
+already-present skip path. The remaining Card G application, service, proxy,
+kill, SCM fallback and uninstall checks run unchanged. `kill` therefore supplies
+the required clean fresh-install, service-start, dependent-core and skip evidence.
+
+```powershell
+python crates/nyanpasu-installer-e2e/sandbox/run.py `
+  --input target/e2e-sandbox/card-h/final-embed-input `
+  --out target/e2e-sandbox/card-h/kill-final --script production.ps1 --scenario kill
+# Run update in another fresh Sandbox. Only one Sandbox at a time.
+# For a prepared download input, also pass --networking Enable.
+```
+
+Evidence includes `inputs.json`, `pack.log`, `vc-runtime-after.json`,
+`fresh-installer.log`, `runtime-present-installer.log`, `vc-core-stdout.txt`,
+`update-installer.log`, `guest.log`, `done.json` and the existing Card G snapshots.
+Networking remains disabled unless `run.py --networking Enable` is explicit.
+The driver keeps input and tool mappings read-only and only evidence writable.
+Sandbox has UAC disabled: actual consent/refusal still needs a UAC-enabled VM;
+fakes cover declined elevation and all interactive/passive/silent decisions.
+
+Unit tests cover PE descriptor parsing (case-insensitive runtime families,
+non-importers, mixed linker versions), max/raise-only/skip policy, auxiliary
+exclusion, both modes, registry view/version, exit 0/3010/1638/failure, missing or
+old runtime on updates, acquisition/signature/elevation failures, and persistence
+of reboot state in a finished session. Slint checks all messages and renders the
+new step, failure prompt and reboot notice in all six languages and both themes.
+
+Payload/locator version is **4**; old Card G version 3 setups are historical
+artifacts. JSON install records remain version 2. Historical Card G CRT-copy
+notes and evidence above describe those old runs only.
+
+Card H verification (2026-10-24): `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`
+pass (96 tests, two opt-in tests ignored). The requested ignored host E2E matrix
+passes in 104.22 s with `NYANPASU_E2E_STUB=target/release/nyanpasu-installer.exe`.
+Builds used `--config "build.rustc-wrapper=''"`, `CARGO_INCREMENTAL=0`, and the
+workspace checks used `--target-dir target/card-h-check`: the existing debug tree
+had an ICU metadata compiler ICE and a locked Slint macro DLL. The clean build
+directory resolved both without changing the toolchain or killing host processes.
+Logs are `target/card-h-{fmt,clippy,workspace-tests,host}.log`; previews are
+`target/card-h-previews/`. Microsoft HEAD redirects/HTTP 200 are retained in
+`target/card-h-vc-{x64,arm64}-head.txt`.
+
+Real rc.2 packaging in both modes asserted 14.51.0.0/x64 and verified source hashes
+were unchanged. Final inputs are `target/e2e-sandbox/card-h/final-embed-input/`
+and `download-input/` (108,227,386 and 89,899,195 byte setup files respectively).
+`target/e2e-sandbox/card-h/results.json` records artifact hashes and evidence.
+The first `kill-01/` attempt hit the harness's old 180-second timeout after the
+minimum-runtime MSI succeeded; the additional-runtime MSI was still running.
+The harness now allows ten minutes and retains Microsoft's `dd_vcredist*` logs.
+The final clean `kill-final/` run passed: 14.51.36231.0, redist exit 0,
+`clash-rs 0.10.10`/exit 0, service Running, runtime skip on `/UPDATE`, and all
+Card G forced-kill, proxy, SCM fallback and uninstall assertions.
+The `update-final/` run also passed: guest redist establishes rc.1's baseline,
+our real rc.2 update logs the runtime skip, and all original Tauri 2 forwarding,
+proxy restoration/relaunch, service retention, hashes, takeover and uninstall
+assertions pass. Both final embed scenarios ran with networking disabled.
+
+The networking-enabled `download-final/` run passed all 44 fresh/kill checks.
+Its log records `source=Download` and the permanent x64 URL, redist exit 0 and
+14.51.36247.0 after installation; the dependent core, service, repeat-update skip
+and cleanup checks all passed. Download mode was actually executed in Sandbox.
+
+| Final scenario | Evidence under `target/e2e-sandbox/card-h/` | Result |
+| --- | --- | --- |
+| Clean fresh embed, then runtime-present `/UPDATE`, kill and uninstall | `kill-final/` | 44 checks passed; registry 14.51.36231.0, clash-rs 0.10.10/exit 0, service Running, skip logged. |
+| Real rc.1 NSIS to rc.2 update; guest-installed runtime baseline | `update-final/` | 52 checks passed; runtime skip, service retained, original Card G assertions pass. |
+| Clean fresh download with networking enabled, repeat update, kill and uninstall | `download-final/` | 44 checks passed; downloaded redist verified/executed, registry 14.51.36247.0, core/service work. |
+
+Actual UAC consent/refusal is not exercised because Sandbox reports EnableLUA=0;
+it remains covered by fakes pending a UAC-enabled VM. ARM64 download URLs and
+metadata policy are covered, but no ARM64 guest execution was performed. No
+commits, pushes, real-product host execution, host redistributable execution,
+host service commands or host WinINet mutations were performed.

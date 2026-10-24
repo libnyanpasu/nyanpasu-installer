@@ -45,6 +45,9 @@ impl Registry for Fake {
     }
 }
 impl State for Fake {
+    fn install_vc_runtime(&mut self, _: &Path) -> io::Result<i32> {
+        unreachable!()
+    }
     fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf> {
         self.canonical
             .get(path)

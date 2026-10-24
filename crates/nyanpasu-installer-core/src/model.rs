@@ -68,6 +68,10 @@ pub struct PluginOptions {
     pub protocols: Vec<String>,
     pub run_value: Option<String>,
     pub webview: WebViewMode,
+    pub vc_runtime: Option<(
+        nyanpasu_installer_format::vc_runtime::VcRuntimeRequirement,
+        nyanpasu_installer_format::vc_runtime::VcRedistMode,
+    )>,
 }
 
 /// The bundle's policy and installed file set.
@@ -163,6 +167,7 @@ impl PluginOptions {
             protocols: options.integrations.protocols.clone(),
             run_value: options.integrations.run_value.clone(),
             webview,
+            vc_runtime: None,
         }
     }
     pub fn installer_options(&self) -> nyanpasu_installer_format::InstallerOptions {
@@ -219,14 +224,17 @@ impl TryFrom<&nyanpasu_installer_format::InstallManifest> for Manifest {
                     sha256: e.sha256,
                 })
                 .collect(),
-            plugins: PluginOptions::from_options(
-                &m.installer,
-                match m.webview2 {
-                    WebView2Mode::Embed => WebViewMode::Embed,
-                    WebView2Mode::Download => WebViewMode::Download,
-                    WebView2Mode::Fixed => WebViewMode::Fixed,
-                },
-            ),
+            plugins: PluginOptions {
+                vc_runtime: m.vc_runtime.zip(m.vc_redist),
+                ..PluginOptions::from_options(
+                    &m.installer,
+                    match m.webview2 {
+                        WebView2Mode::Embed => WebViewMode::Embed,
+                        WebView2Mode::Download => WebViewMode::Download,
+                        WebView2Mode::Fixed => WebViewMode::Fixed,
+                    },
+                )
+            },
         })
     }
 }

@@ -20,6 +20,8 @@ fn manifest() -> InstallManifest {
         main_binary_name: "test.exe".into(),
         install_mode: InstallMode::Both,
         allow_downgrades: true,
+        vc_runtime: None,
+        vc_redist: None,
         webview2: WebView2Mode::Download,
         installer: InstallerOptions::default(),
         entries: vec![

@@ -7,7 +7,7 @@ use snafu::{ResultExt, Snafu};
 /// Bytes occupied by the stub locator.
 pub const PLACEHOLDER_LEN: usize = 48;
 /// Version of the locator and payload format.
-pub const FORMAT_VERSION: u16 = 3;
+pub const FORMAT_VERSION: u16 = 4;
 const MAGIC: [u8; 8] = *b"\x9dNYPLD\xe7\xa3";
 
 /// An unpatched locator, for embedding in a PE section.

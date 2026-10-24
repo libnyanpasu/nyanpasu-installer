@@ -189,6 +189,8 @@ impl Fs for MemoryFs {
 
 #[derive(Default)]
 struct MemoryRegistry {
+    vc_after: Option<Key>,
+    vc_reads: usize,
     keys: BTreeMap<(Hive, String), Key>,
     writes: usize,
     fail_at: Option<usize>,
@@ -196,6 +198,12 @@ struct MemoryRegistry {
 }
 impl Registry for MemoryRegistry {
     fn read_key(&mut self, hive: Hive, path: &str) -> io::Result<Option<Key>> {
+        if path.contains("VisualStudio") {
+            self.vc_reads += 1;
+            if self.vc_reads > 1 && self.vc_after.is_some() {
+                return Ok(self.vc_after.clone());
+            }
+        }
         Ok(self.keys.get(&(hive, path.into())).cloned())
     }
     fn write_key(&mut self, hive: Hive, path: &str, key: Option<&Key>) -> io::Result<()> {
@@ -341,8 +349,10 @@ impl Commands for FakeCommands {
             outcomes: tasks
                 .iter()
                 .map(|task| TaskOutcome {
+                    vc_exit_code: matches!(task, Task::InstallVcRuntime { .. })
+                        .then_some(self.exit),
                     task: task.clone(),
-                    result: if self.exit == 0 {
+                    result: if self.exit == 0 || matches!(task, Task::InstallVcRuntime { .. }) {
                         Ok("removed".into())
                     } else {
                         Err("injected task failure".into())
@@ -433,9 +443,12 @@ struct FakePrompter {
 }
 impl Prompter for FakePrompter {
     fn ask(&mut self, prompt: Prompt) -> Answer {
+        let runtime = prompt == Prompt::VcRuntimeFailed;
         self.prompts.push(prompt);
         if self.decline {
             Answer::Cancel
+        } else if runtime {
+            Answer::Continue
         } else {
             Answer::Terminate
         }
@@ -476,6 +489,7 @@ struct World {
     commands: FakeCommands,
     folders: FakeFolders,
     webview: FakeWebView,
+    vc_runtime: FakeVcRuntime,
     events: FakeEvents,
     prompter: FakePrompter,
     payload: FakePayload,
@@ -501,6 +515,7 @@ impl World {
             commands: &mut self.commands,
             folders: &mut self.folders,
             webview: &mut self.webview,
+            vc_runtime: &mut self.vc_runtime,
             events: &mut self.events,
             prompter: &mut self.prompter,
         }
@@ -543,6 +558,7 @@ impl World {
                 protocols: vec!["b1-test".into()],
                 run_value: Some("Test autorun".into()),
                 webview: WebViewMode::Fixed,
+                vc_runtime: None,
             },
         };
         let choices = Choices {
@@ -1846,6 +1862,8 @@ fn format_interop_streams_auxiliaries_and_maps_policy_without_payload_duplicatio
         main_binary_name: plan.manifest.product.main_binary.clone(),
         install_mode: format::InstallMode::PerMachine,
         allow_downgrades: true,
+        vc_runtime: None,
+        vc_redist: None,
         webview2: format::WebView2Mode::Embed,
         installer: plan.manifest.plugins.installer_options(),
         entries: vec![],
@@ -2061,6 +2079,7 @@ mod sessions {
                 commands: Box::new(world.commands),
                 folders: Box::new(world.folders),
                 webview: Box::new(world.webview),
+                vc_runtime: Box::new(world.vc_runtime),
                 payload: Box::new(world.payload),
                 elevation: Box::new(FakeElevation(elevation.clone())),
                 license_text: None,
@@ -2109,6 +2128,28 @@ mod sessions {
             }
             self.client.start().unwrap();
         }
+    }
+    #[test]
+    fn runtime_reboot_survives_into_finished_snapshot_and_log() {
+        let (mut world, plan) = vc_world();
+        world.commands.exit = 3010;
+        let h = Harness::spawn(world, plan, Engine::new(plugins::builtins()), true);
+        h.start();
+        let done = h.until(|s| s.exit_code.is_some());
+        assert_eq!(done.screen, Screen::Finished);
+        assert_eq!(done.exit_code, Some(0));
+        assert!(done.reboot_required);
+        assert!(
+            done.steps
+                .iter()
+                .any(|s| s.kind == nyanpasu_installer_core::StepKind::VcRuntime)
+        );
+        assert!(
+            h.log
+                .lock()
+                .unwrap()
+                .contains(&LogLine::Event(Event::RebootRequired))
+        );
     }
     #[test]
     fn install_and_finish_publish_complete_revisioned_snapshots_and_log() {
@@ -2323,5 +2364,148 @@ fn user_integrations_capture_ownership_before_files_are_deleted() {
             .on(Phase::AfterUninstall, &plan, &mut world.context())
             .unwrap();
         assert!(world.commands.tasks.is_empty());
+    }
+}
+
+#[derive(Default)]
+struct FakeVcRuntime {
+    fail_obtain: bool,
+    fail_verify: bool,
+    obtained: usize,
+    verified: usize,
+}
+impl nyanpasu_installer_core::vc_runtime::Runtime for FakeVcRuntime {
+    fn obtain(
+        &mut self,
+        _: nyanpasu_installer_format::vc_runtime::VcRedistMode,
+        _: nyanpasu_installer_format::vc_runtime::Architecture,
+    ) -> io::Result<PathBuf> {
+        self.obtained += 1;
+        if self.fail_obtain {
+            return Err(io::Error::other("download failed"));
+        }
+        Ok("/temp/vc_redist.exe".into())
+    }
+    fn verify(&mut self, _: &Path) -> io::Result<()> {
+        self.verified += 1;
+        if self.fail_verify {
+            return Err(io::Error::other("bad signature"));
+        }
+        Ok(())
+    }
+}
+
+fn vc_key(minor: u32) -> Key {
+    [
+        ("Installed", 1),
+        ("Major", 14),
+        ("Minor", minor),
+        ("Bld", 36231),
+        ("Rbld", 0),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), Value::Dword(v)))
+    .collect()
+}
+fn vc_world() -> (World, Plan) {
+    use nyanpasu_installer_format::vc_runtime::*;
+    let (mut world, mut plan) = World::setup();
+    plan.manifest.plugins.vc_runtime = Some((
+        VcRuntimeRequirement {
+            minimum: "14.51".parse().unwrap(),
+            architecture: Architecture::X64,
+        },
+        VcRedistMode::Embed,
+    ));
+    world.registry.vc_after = Some(vc_key(51));
+    (world, plan)
+}
+
+#[test]
+fn vc_runtime_checks_installs_and_updates_and_uses_elevated_batch() {
+    use nyanpasu_installer_core::vc_runtime::VcRuntime;
+    for update in [false, true] {
+        for before in [None, Some(50), Some(51), Some(52)] {
+            for code in [0, 3010, 1638, 1603] {
+                let (mut world, mut plan) = vc_world();
+                plan.update = update;
+                world.commands.exit = code;
+                if let Some(minor) = before {
+                    world.registry.keys.insert(
+                        (
+                            Hive::LocalMachine32,
+                            r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64".into(),
+                        ),
+                        vc_key(minor),
+                    );
+                }
+                VcRuntime
+                    .on(Phase::BeforeInstall, &plan, &mut world.context())
+                    .unwrap();
+                let install = before.is_none_or(|v| v < 51);
+                assert_eq!(world.vc_runtime.obtained, usize::from(install));
+                assert_eq!(world.vc_runtime.verified, usize::from(install));
+                assert_eq!(world.commands.tasks.len(), usize::from(install));
+                if install {
+                    assert_eq!(world.commands.tasks[0].1, TaskContext::Elevated);
+                    assert!(matches!(
+                        world.commands.tasks[0].0[0],
+                        Task::InstallVcRuntime { .. }
+                    ));
+                }
+                assert_eq!(
+                    world.events.events.contains(&Event::RebootRequired),
+                    install && code == 3010
+                );
+                assert_eq!(
+                    world.prompter.prompts.len(),
+                    usize::from(install && code == 1603)
+                );
+                assert_eq!(world.registry.vc_reads, if install { 2 } else { 1 });
+            }
+        }
+    }
+}
+
+#[test]
+fn vc_runtime_failure_policy_is_interactive_only_and_never_runs_unverified_code() {
+    use nyanpasu_installer_core::vc_runtime::VcRuntime;
+    for ui in [UiMode::Interactive, UiMode::Passive, UiMode::Silent] {
+        for failure in [
+            "download",
+            "signature",
+            "elevation",
+            "batch",
+            "missing_after",
+        ] {
+            for cancel in [false, true] {
+                let (mut world, mut plan) = vc_world();
+                plan.args.ui = ui;
+                world.prompter.decline = cancel;
+                match failure {
+                    "download" => world.vc_runtime.fail_obtain = true,
+                    "signature" => world.vc_runtime.fail_verify = true,
+                    "elevation" => world.commands.declined = true,
+                    "batch" => world.commands.fail = true,
+                    _ => world.registry.vc_after = None,
+                }
+                let result = VcRuntime.on(Phase::BeforeInstall, &plan, &mut world.context());
+                assert_eq!(result.is_err(), ui == UiMode::Interactive && cancel);
+                assert_eq!(
+                    world.prompter.prompts.len(),
+                    usize::from(ui == UiMode::Interactive)
+                );
+                assert!(world.events.events.iter().any(|e| matches!(
+                    e,
+                    Event::Warning {
+                        plugin: "VcRuntime",
+                        ..
+                    }
+                )));
+                if matches!(failure, "download" | "signature") {
+                    assert!(world.commands.tasks.is_empty());
+                }
+            }
+        }
     }
 }

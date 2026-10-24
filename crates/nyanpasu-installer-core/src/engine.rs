@@ -62,6 +62,7 @@ pub struct Context<'a> {
     pub commands: &'a mut dyn Commands,
     pub folders: &'a mut dyn Folders,
     pub webview: &'a mut dyn WebView,
+    pub vc_runtime: &'a mut dyn crate::vc_runtime::Runtime,
     pub events: &'a mut dyn Events,
     pub prompter: &'a mut dyn Prompter,
 }

@@ -161,7 +161,9 @@ pub fn load_tauri(path: &Path, overrides: &[PathBuf]) -> Result<TauriConfig, Err
 /// Strictly parse §7.2 while leaving Known Folder placeholders as literal strings.
 pub fn load_installer(path: &Path) -> Result<InstallerOptions, Error> {
     let text = fs::read_to_string(path).context(ReadSnafu { path })?;
-    toml::from_str(&text).context(ParseInstallerSnafu { path })
+    let mut value: toml::Value = toml::from_str(&text).context(ParseInstallerSnafu { path })?;
+    value.as_table_mut().map(|t| t.remove("vc-runtime"));
+    value.try_into().context(ParseInstallerSnafu { path })
 }
 
 impl TauriConfig {
@@ -236,4 +238,16 @@ impl TauriConfig {
         }
         Ok(())
     }
+}
+
+/// Bundler-only override; never stored in an uninstall record.
+pub fn load_vc_runtime(path: &Path) -> Result<crate::vc_runtime::Options, Error> {
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(default, rename = "vc-runtime")]
+        vc_runtime: crate::vc_runtime::Options,
+    }
+    let text = fs::read_to_string(path).context(ReadSnafu { path })?;
+    let config: Config = toml::from_str(&text).context(ParseInstallerSnafu { path })?;
+    Ok(config.vc_runtime)
 }

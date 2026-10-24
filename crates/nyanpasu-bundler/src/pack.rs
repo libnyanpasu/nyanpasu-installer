@@ -90,6 +90,9 @@ pub struct PackArgs {
     /// Pre-downloaded bootstrapper, required for embed only.
     #[arg(long)]
     pub webview2_bootstrapper: Option<PathBuf>,
+    /// Required for a detected VC++ dependency: embed=<exe> or download.
+    #[arg(long)]
+    pub vc_redist: Option<VcRedistSource>,
     /// Artifact directory (download artifacts use its nsis-updater subdirectory).
     #[arg(long)]
     pub out: PathBuf,
@@ -115,6 +118,10 @@ pub struct PackOutput {
 /// Each packaging failure identifies its stage and relevant path/value.
 #[derive(Debug, Snafu)]
 pub enum Error {
+    #[snafu(display("VC++ dependency requires --vc-redist embed=<exe> or download"))]
+    ValidateVcRedist,
+    #[snafu(display("cannot derive VC++ requirement: {source}"))]
+    DeriveVcRuntime { source: crate::vc_runtime::Error },
     #[snafu(display("expected embed, download, fixed or fixed=<dir>, got {value:?}"))]
     ValidateWebView2 { value: String },
     #[snafu(display("cannot load packaging configuration: {source}"))]
@@ -346,7 +353,44 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
         "uninstall.exe",
         EntryKind::InstalledFile,
     )?);
+    use nyanpasu_installer_format::vc_runtime::{Architecture, VcRedistMode};
+    let options = config::load_vc_runtime(&args.installer_config).context(LoadConfigSnafu)?;
+    let vc_runtime = crate::vc_runtime::derive(
+        entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::InstalledFile)
+            .map(|e| content.join(&e.path)),
+        if architecture(&args.target)? == "x64" {
+            Architecture::X64
+        } else {
+            Architecture::Arm64
+        },
+        &options,
+    )
+    .context(DeriveVcRuntimeSnafu)?;
+    let vc_redist = if let Some(requirement) = vc_runtime {
+        Some(
+            match args.vc_redist.as_ref().ok_or(Error::ValidateVcRedist)? {
+                VcRedistSource::Download => VcRedistMode::Download,
+                VcRedistSource::Embed(source) => {
+                    let destination =
+                        format!("__aux/vc_redist.{}.exe", requirement.architecture.label());
+                    copy(source, &content.join(&destination))?;
+                    entries.push(digest(
+                        &content.join(&destination),
+                        &destination,
+                        EntryKind::VcRedist,
+                    )?);
+                    VcRedistMode::Embed
+                }
+            },
+        )
+    } else {
+        None
+    };
     let manifest = InstallManifest {
+        vc_runtime,
+        vc_redist,
         format_version: FORMAT_VERSION,
         product_name: config.product_name.clone(),
         version: config.version.clone(),
@@ -418,4 +462,24 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
         updater_zip,
         manifest,
     })
+}
+
+/// VC++ source selected explicitly by the release pipeline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VcRedistSource {
+    Embed(PathBuf),
+    Download,
+}
+impl FromStr for VcRedistSource {
+    type Err = Error;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value == "download" {
+            return Ok(Self::Download);
+        }
+        value
+            .strip_prefix("embed=")
+            .filter(|v| !v.is_empty())
+            .map(|p| Self::Embed(p.into()))
+            .ok_or(Error::ValidateVcRedist)
+    }
 }

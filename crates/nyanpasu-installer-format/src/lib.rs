@@ -4,6 +4,7 @@ pub mod manifest;
 pub mod payload;
 pub mod placeholder;
 pub mod record;
+pub mod vc_runtime;
 
 pub use manifest::{
     Entry, EntryKind, InstallManifest, InstallMode, InstallerOptions, WebView2Mode,

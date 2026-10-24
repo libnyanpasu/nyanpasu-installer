@@ -138,6 +138,12 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
                     .as_ref()
                     .is_some_and(|p| matches!(p.prompt, Prompt::PrivilegedCleanupDeclined { .. })),
             );
+            w.set_reboot_required(s.reboot_required);
+            w.set_prompt_vc_runtime(
+                s.pending_prompt
+                    .as_ref()
+                    .is_some_and(|p| p.prompt == Prompt::VcRuntimeFailed),
+            );
             w.set_prompt_visible(s.pending_prompt.is_some());
             w.set_prompt_id(
                 s.pending_prompt
@@ -150,6 +156,7 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
                 s.pending_prompt
                     .as_ref()
                     .map(|p| match &p.prompt {
+                        Prompt::VcRuntimeFailed => String::new(),
                         Prompt::PrivilegedCleanupDeclined { items } => items.join("\n"),
                         Prompt::ProcessesRunning { names } => names
                             .iter()
@@ -195,11 +202,13 @@ fn step_text(t: &ui::Texts<'_>, kind: StepKind) -> SharedString {
         StepKind::Shortcuts => t.get_shortcuts(),
         StepKind::RemoveFiles => t.get_remove_files(),
         StepKind::Rollback => t.get_rollback(),
+        StepKind::VcRuntime => t.get_vc_runtime(),
         StepKind::WebView2 => t.get_webview(),
     }
 }
 fn detail_text(t: &ui::Texts<'_>, detail: &Detail) -> SharedString {
     match detail {
+        Detail::InstallingVcRuntime => t.get_vc_runtime(),
         Detail::None => SharedString::default(),
         Detail::Copying { file, index, total } => t.invoke_copying(
             file.as_str().into(),
@@ -244,6 +253,7 @@ fn phase_text(t: &ui::Texts<'_>, phase: Phase) -> SharedString {
 }
 fn log_text(t: &ui::Texts<'_>, line: &LogLine) -> String {
     match line {
+        LogLine::Event(Event::RebootRequired) => t.get_restart_recommended().to_string(),
         LogLine::Event(Event::Phase(phase)) => phase_text(t, *phase).to_string(),
         LogLine::Event(Event::Progress {
             step,

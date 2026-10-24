@@ -46,3 +46,6 @@ pub fn attach_console() {
 
 mod system_state;
 pub use system_state::hidden_task;
+
+mod vc_runtime;
+pub use vc_runtime::WindowsVcRuntime;

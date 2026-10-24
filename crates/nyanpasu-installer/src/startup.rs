@@ -11,7 +11,8 @@ use nyanpasu_installer_core::{
     transaction::Payload,
     windows::{
         FileLog, KnownFolders, WindowsCommands, WindowsElevation, WindowsEnvironment, WindowsFs,
-        WindowsProcesses, WindowsRegistry, WindowsShell, WindowsWebView, wait_for_pid,
+        WindowsProcesses, WindowsRegistry, WindowsShell, WindowsVcRuntime, WindowsWebView,
+        wait_for_pid,
     },
     wizard::{Wizard, Workflow},
 };
@@ -117,6 +118,7 @@ pub(crate) fn run() -> Result<i32, Error> {
     let workflow;
     let payload: Box<dyn Payload>;
     let auxiliary: Box<dyn Auxiliary>;
+    let vc_auxiliary: Box<dyn Auxiliary>;
     let license_text;
     if image.has_payload() {
         let reader = image.reader().context(PayloadSnafu)?;
@@ -133,6 +135,7 @@ pub(crate) fn run() -> Result<i32, Error> {
         } else {
             None
         };
+        vc_auxiliary = Box::new(AuxiliaryReader(factory.clone()));
         auxiliary = Box::new(AuxiliaryReader(factory));
         payload = Box::new(StreamPayload::new(reader));
         let requested = args.elevated.as_ref().map(|c| c.scope).or(args.scope);
@@ -206,6 +209,7 @@ pub(crate) fn run() -> Result<i32, Error> {
         workflow = Workflow::Uninstall;
         payload = Box::new(NoPayload);
         auxiliary = Box::new(NoAuxiliary);
+        vc_auxiliary = Box::new(NoAuxiliary);
         license_text = None;
     }
     let mut defaults = KnownFolders
@@ -242,6 +246,7 @@ pub(crate) fn run() -> Result<i32, Error> {
         commands: Box::new(WindowsCommands),
         folders: Box::new(KnownFolders),
         webview: Box::new(WindowsWebView::new(auxiliary)),
+        vc_runtime: Box::new(WindowsVcRuntime::new(vc_auxiliary)),
         payload,
         elevation: Box::new(WindowsElevation),
     };

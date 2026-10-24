@@ -64,6 +64,8 @@ pub enum EntryKind {
     WebView2Bootstrapper = 1,
     /// License displayed by the wizard, not an installed file.
     License = 2,
+    /// Microsoft Visual C++ redistributable; never installed as an app file.
+    VcRedist = 3,
 }
 
 /// Product-specific plugin options from `installer.toml`.
@@ -199,6 +201,10 @@ pub struct InstallManifest {
     pub allow_downgrades: bool,
     /// Runtime source.
     pub webview2: WebView2Mode,
+    /// Derived from installed PE imports, with an optional raised minimum.
+    pub vc_runtime: Option<crate::vc_runtime::VcRuntimeRequirement>,
+    /// Runtime acquisition policy, present exactly when a requirement exists.
+    pub vc_redist: Option<crate::vc_runtime::VcRedistMode>,
     /// Built-in plugin configuration.
     pub installer: InstallerOptions,
     /// Contents follow in this exact order.
@@ -360,6 +366,21 @@ impl InstallManifest {
         if self.format_version != FORMAT_VERSION {
             return Err(Error::ReadVersion {
                 version: self.format_version,
+            });
+        }
+        use crate::vc_runtime::VcRedistMode;
+        let redists = self
+            .entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::VcRedist)
+            .count();
+        if self.vc_runtime.is_some() != self.vc_redist.is_some()
+            || self.vc_runtime.is_some_and(|r| r.minimum.0[0] != 14)
+            || redists != usize::from(self.vc_redist == Some(VcRedistMode::Embed))
+        {
+            return Err(Error::ValidateIdentity {
+                field: "vc-runtime",
+                value: "inconsistent requirement/source/auxiliary entry".into(),
             });
         }
         validate_identity(

@@ -18,6 +18,8 @@ and `cfg(windows)` adapters. The Slint frontend consumes `InstallerClient` and
 3. Open an independent bounded reader over the same mapped file for
    `payload::AuxiliaryReader`. Pass it to `WindowsWebView::new` so BeforeInstall
    can obtain the verified WebView2Bootstrapper before transaction extraction.
+   Give `WindowsVcRuntime::new` another `AuxiliaryReader` over the same image;
+   put it in `Ports::vc_runtime` for VC++ acquisition/signature verification.
    Read the License auxiliary with another reader and put its decoded text in
    `Ports::license_text`. No composition-root protocol list is accepted.
 4. Detect with `detect::detect`: it returns `(Scope, Result<Option<ExistingInstall>>)`
@@ -93,8 +95,8 @@ errors remain diagnostic strings. The log appends to
 - Languages map to NSIS numeric IDs (1033, 1041, 1042, 1049, 2052, 1028). Unknown
   input maps to English/1033, including private continuations and system defaults.
 - Record version is **2**, carrying complete product identity, actual scope, all
-  InstallerOptions, and installed paths. Payload/locator version is **3**
-  because system-state options change the postcard header. Earlier/unknown layouts
+  InstallerOptions, and installed paths. Payload/locator version is **4**
+  because VC++ requirements and source change the postcard header. Earlier/unknown layouts
   are rejected. Corrupt existing records warn and use the current known NSIS file
   set plus old main binary and uninstall.exe. That shared helper lives in format.
   Corrupt records use a distinct KnownFiles takeover mode, so uninstall-first
@@ -120,6 +122,12 @@ errors remain diagnostic strings. The log appends to
 - Unpinning is deliberately skipped: current Windows does not provide a supported
   equivalent of the NSIS shell verb. Verified owned .lnk files are still removed.
   No undocumented localized shell automation is invoked. This is the B2 skip option.
+- VcRuntime checks installs and updates against payload-derived v14 requirements.
+  The 32-bit HKLM registry detector is portable over Registry; acquisition and
+  Authenticode verification are behind Runtime. InstallVcRuntime executes in the
+  self-elevated batch and verifies Microsoft again while holding a sharing lock.
+  Failures prompt interactively and warn/continue in quiet modes; exit 3010 sets
+  `Snapshot::reboot_required`. Runtime files never enter the uninstall record.
 - WebView2 checks native HKLM, 32-bit HKLM, and HKCU; empty/0.0.0.0 does not count.
   Its registry identity and bootstrapper behavior follow Microsoft's
   [distribution guidance](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution).

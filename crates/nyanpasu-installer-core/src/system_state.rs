@@ -110,6 +110,9 @@ pub fn protocol_owned(
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Task {
+    InstallVcRuntime {
+        executable: PathBuf,
+    },
     RemoveService {
         name: String,
         executable: PathBuf,
@@ -156,7 +159,8 @@ impl Task {
     pub fn privileged(&self) -> bool {
         matches!(
             self,
-            Self::RemoveService { .. }
+            Self::InstallVcRuntime { .. }
+                | Self::RemoveService { .. }
                 | Self::RemoveValue {
                     hive: Hive::LocalMachine | Hive::LocalMachine32,
                     ..
@@ -195,6 +199,8 @@ pub fn dispatch(context: TaskContext, elevated: bool, user_token: bool) -> Dispa
 pub struct TaskOutcome {
     pub task: Task,
     pub result: Result<String, String>,
+    #[serde(default)]
+    pub vc_exit_code: Option<i32>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchResult {
@@ -210,6 +216,8 @@ pub enum BatchOutcome {
 /// Native effects consumed by cleanup policy. Fakes never access the real proxy,
 /// services or shared registry keys.
 pub trait State: Registry {
+    /// Verify Microsoft Authenticode again in the elevated process before execution.
+    fn install_vc_runtime(&mut self, executable: &Path) -> io::Result<i32>;
     /// Resolve an existing path through filesystem aliases, including Windows 8.3 names.
     fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf>;
     fn exists(&mut self, path: &Path) -> io::Result<bool>;
@@ -247,6 +255,11 @@ pub fn pending(task: &Task, state: &mut dyn State) -> io::Result<bool> {
 }
 pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
     match task {
+        Task::InstallVcRuntime { .. } => {
+            return Err(io::Error::other(
+                "runtime task requires typed batch execution",
+            ));
+        }
         Task::RemoveService {
             name,
             executable,
@@ -315,9 +328,22 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
 pub fn execute_batch(tasks: &[Task], state: &mut dyn State) -> BatchResult {
     let outcomes: Vec<_> = tasks
         .iter()
-        .map(|task| TaskOutcome {
-            task: task.clone(),
-            result: execute(task, state).map_err(|e| e.to_string()),
+        .map(|task| {
+            if let Task::InstallVcRuntime { executable } = task {
+                let result = state.install_vc_runtime(executable);
+                return TaskOutcome {
+                    task: task.clone(),
+                    vc_exit_code: result.as_ref().ok().copied(),
+                    result: result
+                        .map(|code| format!("redistributable exit {code}"))
+                        .map_err(|e| e.to_string()),
+                };
+            }
+            TaskOutcome {
+                task: task.clone(),
+                vc_exit_code: None,
+                result: execute(task, state).map_err(|e| e.to_string()),
+            }
         })
         .collect();
     BatchResult {

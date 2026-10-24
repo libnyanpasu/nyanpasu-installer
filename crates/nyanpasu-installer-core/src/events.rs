@@ -12,11 +12,13 @@ pub enum StepKind {
     RemoveFiles,
     Rollback,
     WebView2,
+    VcRuntime,
 }
 
 /// Structured progress detail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detail {
+    InstallingVcRuntime,
     None,
     Copying {
         file: String,
@@ -31,6 +33,7 @@ pub enum Detail {
 /// A worker update, coalesced by the session adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    RebootRequired,
     Phase(Phase),
     Progress {
         step: StepKind,
@@ -59,6 +62,7 @@ pub trait Events {
 /// Questions requiring a policy/user decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Prompt {
+    VcRuntimeFailed,
     ProcessesRunning { names: Vec<String> },
     PrivilegedCleanupDeclined { items: Vec<String> },
 }

@@ -275,3 +275,18 @@ msgstr "これらのサービスやシステム連携を削除せずにアンイ
 
 msgid "Continue uninstalling"
 msgstr "アンインストールを続行"
+
+msgid "Installing Visual C++ runtime"
+msgstr "Visual C++ ランタイムをインストール中"
+
+msgid "A restart is recommended to finish installing the Visual C++ runtime."
+msgstr "Visual C++ ランタイムのインストールを完了するには、再起動をお勧めします。"
+
+msgid "Visual C++ runtime unavailable"
+msgstr "Visual C++ ランタイムを利用できません"
+
+msgid "Continue without the Visual C++ runtime? Some cores and the service may not start."
+msgstr "Visual C++ ランタイムなしで続行しますか？一部のコアとサービスが起動しない可能性があります。"
+
+msgid "Continue"
+msgstr "続行"

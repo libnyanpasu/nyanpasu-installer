@@ -67,6 +67,7 @@ pub struct Ports {
     pub commands: Box<dyn Commands>,
     pub folders: Box<dyn Folders>,
     pub webview: Box<dyn WebView>,
+    pub vc_runtime: Box<dyn crate::vc_runtime::Runtime>,
     pub payload: Box<dyn Payload>,
     pub elevation: Box<dyn Elevation>,
 }
@@ -84,6 +85,7 @@ impl Ports {
             commands: &mut *self.commands,
             folders: &mut *self.folders,
             webview: &mut *self.webview,
+            vc_runtime: &mut *self.vc_runtime,
             events,
             prompter,
         }
@@ -168,6 +170,7 @@ pub struct Snapshot {
     pub can_close: bool,
     pub exit_code: Option<i32>,
     pub should_close: bool,
+    pub reboot_required: bool,
 }
 /// Each update is a full snapshot; clients may discard lower revisions.
 pub type Update = Snapshot;
@@ -375,6 +378,7 @@ impl Session {
 }
 fn initial(w: &Wizard, log_path: PathBuf) -> Snapshot {
     Snapshot {
+        reboot_required: false,
         product: w.manifest().product.clone(),
         license_text: None,
         revision: 0,
@@ -595,6 +599,9 @@ impl State {
                 {
                     kinds.insert(0, StepKind::WebView2);
                 }
+                if plan.mode == Mode::Install && plan.manifest.plugins.vc_runtime.is_some() {
+                    kinds.insert(0, StepKind::VcRuntime);
+                }
                 self.view.steps = kinds
                     .into_iter()
                     .map(|kind| Step {
@@ -671,6 +678,9 @@ impl State {
         self.log(LogLine::Event(event));
     }
     fn event(&mut self, event: Event) {
+        if event == Event::RebootRequired {
+            self.view.reboot_required = true;
+        }
         if matches!(event, Event::Progress { .. }) {
             self.progress.pending = Some(event);
         } else {

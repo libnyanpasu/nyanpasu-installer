@@ -275,3 +275,18 @@ msgstr "Continue uninstalling without removing these service or machine integrat
 
 msgid "Continue uninstalling"
 msgstr "Continue uninstalling"
+
+msgid "Installing Visual C++ runtime"
+msgstr "Installing Visual C++ runtime"
+
+msgid "A restart is recommended to finish installing the Visual C++ runtime."
+msgstr "A restart is recommended to finish installing the Visual C++ runtime."
+
+msgid "Visual C++ runtime unavailable"
+msgstr "Visual C++ runtime unavailable"
+
+msgid "Continue without the Visual C++ runtime? Some cores and the service may not start."
+msgstr "Continue without the Visual C++ runtime? Some cores and the service may not start."
+
+msgid "Continue"
+msgstr "Continue"

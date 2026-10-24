@@ -263,6 +263,7 @@ component Footer inherits Rectangle {
 // Asks the user before the installer ends processes it needs to stop.
 component Prompt inherits Rectangle {
     in property <bool> privileged;
+    in property <bool> vc-runtime;
     in property <string> processes;
     callback cancel();
     callback confirm();
@@ -285,16 +286,16 @@ component Prompt inherits Rectangle {
                 alignment: start;
                 WarningMark { }
                 SectionTitle {
-                    text: root.privileged ? @tr("Administrator permission declined") : @tr("Some programs are still running");
+                    text: root.vc-runtime ? @tr("Visual C++ runtime unavailable") : root.privileged ? @tr("Administrator permission declined") : @tr("Some programs are still running");
                     vertical-alignment: center;
                 }
             }
             Text {
-                text: root.privileged ? @tr("Continue uninstalling without removing these service or machine integrations?") : @tr("Setup needs to close these programs to continue.");
+                text: root.vc-runtime ? @tr("Continue without the Visual C++ runtime? Some cores and the service may not start.") : root.privileged ? @tr("Continue uninstalling without removing these service or machine integrations?") : @tr("Setup needs to close these programs to continue.");
                 color: Palette.foreground;
                 wrap: word-wrap;
             }
-            Rectangle {
+            if !root.vc-runtime: Rectangle {
                 border-radius: 4px;
                 background: Palette.alternate-background;
                 height: list.preferred-height;
@@ -316,7 +317,7 @@ component Prompt inherits Rectangle {
                     clicked => { root.cancel(); }
                 }
                 Button {
-                    text: root.privileged ? @tr("Continue uninstalling") : @tr("Close and continue");
+                    text: root.vc-runtime ? @tr("Continue") : root.privileged ? @tr("Continue uninstalling") : @tr("Close and continue");
                     primary: true;
                     clicked => { root.confirm(); }
                 }
@@ -384,6 +385,8 @@ export component InstallerWindow inherits Window {
     in property <string> log-text;
     in property <bool> prompt-visible;
     in property <bool> prompt-privileged;
+    in property <bool> prompt-vc-runtime;
+    in property <bool> reboot-required;
     in property <string> prompt-id;
     in property <string> prompt-processes;
     // Result
@@ -675,6 +678,11 @@ export component InstallerWindow inherits Window {
                     font-size: 13px;
                     horizontal-alignment: center;
                 }
+                if root.reboot-required: Dim {
+                    text: Texts.restart-recommended;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
                 if !root.uninstalling: HorizontalLayout {
                     alignment: center;
                     padding-top: 12px;
@@ -886,6 +894,7 @@ export component InstallerWindow inherits Window {
     }
     if root.prompt-visible: Prompt {
         privileged: root.prompt-privileged;
+        vc-runtime: root.prompt-vc-runtime;
         processes: root.prompt-processes;
         cancel => { root.prompt-answered(false); }
         confirm => { root.prompt-answered(true); }
@@ -953,6 +962,8 @@ export global Texts {
     out property <string> shortcuts: @tr("Create shortcuts");
     out property <string> remove-files: @tr("Remove program files");
     out property <string> rollback: @tr("Restore previous files");
+    out property <string> vc-runtime: @tr("Installing Visual C++ runtime");
+    out property <string> restart-recommended: @tr("A restart is recommended to finish installing the Visual C++ runtime.");
     out property <string> webview: @tr("Install WebView2");
     out property <string> downgrade-denied: @tr("Downgrading is disabled for this installer.");
     out property <string> directory-unwritable: @tr("The installation folder is not writable.");

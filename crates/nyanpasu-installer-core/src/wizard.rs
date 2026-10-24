@@ -578,6 +578,7 @@ mod tests {
                 protocols: vec![],
                 run_value: None,
                 webview: WebViewMode::Fixed,
+                vc_runtime: None,
             },
         };
         let existing = ExistingInstall {

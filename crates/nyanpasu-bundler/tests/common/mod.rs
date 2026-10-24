@@ -84,7 +84,11 @@ pub fn compile(dir: &Path, source: &str, name: &str) -> PathBuf {
     let src = dir.join(format!("{name}.rs"));
     let output = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     write(&src, source);
-    let result = Command::new("rustc")
+    let mut command = Command::new("rustc");
+    if cfg!(windows) {
+        command.args(["-C", "target-feature=+crt-static"]);
+    }
+    let result = command
         .args(["--edition=2024", "--crate-name", name])
         .arg(&src)
         .arg("-o")

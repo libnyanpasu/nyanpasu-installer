@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--vgpu", choices=["Enable", "Disable"], default="Enable")
     parser.add_argument("--script", choices=["guest.ps1", "production.ps1"], default="guest.ps1")
     parser.add_argument("--scenario", choices=["update", "kill", "foreign", "interactive", "tauri1"], default="update")
+    parser.add_argument("--networking", choices=["Enable", "Disable"], default="Disable")
     parser.add_argument("--timeout", type=int, default=600)
     args = parser.parse_args()
     source = args.input.resolve(strict=True)
@@ -47,7 +48,7 @@ def main():
         return (f"<MappedFolder><HostFolder>{escape(str(host))}</HostFolder>"
                 f"<SandboxFolder>{guest}</SandboxFolder><ReadOnly>{readonly}</ReadOnly></MappedFolder>")
 
-    config = (f"<Configuration><vGPU>{args.vgpu}</vGPU><Networking>Disable</Networking>"
+    config = (f"<Configuration><vGPU>{args.vgpu}</vGPU><Networking>{args.networking}</Networking>"
               "<MappedFolders>" + mapping(source, r"C:\e2e-input", "true")
               + mapping(Path(__file__).parent, r"C:\e2e-tools", "true")
               + mapping(out, r"C:\e2e-output", "false") + "</MappedFolders></Configuration>")

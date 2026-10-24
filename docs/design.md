@@ -162,6 +162,7 @@ pub trait Plugin {
 | `RemoveIntegrations` | `AfterUninstall`，非更新 | 交互用户的 Run 与 StartupApproved\Run 两个值、自有 HKCU 协议。HKLM WOW6432Node Run 与原生 StartupApproved\Run32、HKLM\Software\Classes 协议已在前面的提权批次处理。协议仅当命令目标等于安装目录主程序，或默认值等于 `URL:<identifier>` 才删除；不使用合并视图 HKCR。 |
 | `RemoveAppData` | `AfterUninstall`，非更新且勾选删除数据 | 在用户上下文删除配置的 Known Folder 子目录与产品首选项。读取 AppDir 指针并记录自定义目录，删除指针键；绝不递归删除任意指针目标。 |
 | `WebView2` | `BeforeInstall`，非更新 | §6.3。 |
+| `VcRuntime` | `BeforeInstall`，安装及更新 | §6.3.1。按载荷导入表检测最低版本；一个自提权任务批次安装，失败可继续。 |
 
 **主动提权**：服务/HKLM 清理不再委托 PowerShell。stub 在读取载荷和卸载自复制前识别 `--nyanpasu-elevated-task <hex JSON>`，通过自身 `ShellExecuteExW(runas)` 执行 core 定义的类型化任务，等待退出，读取临时 JSON 的逐任务结果与退出码。没有特权工作时不弹 UAC；per-user 会话永不整体提权（M4）。UAC 拒绝时交互询问是否保留列出的服务/HKLM 项并继续，取消则中止；`/P`、`/S` 警告后继续且卸载退出码仍为 0。失败与遗留项目都写日志。
 
@@ -225,6 +226,19 @@ pub trait Plugin {
 - 三种来源由打包参数决定：`embed`（载荷带 bootstrapper，完整安装器默认）、`download`（运行时下载 bootstrapper，updater 产物用，与 Tauri `v1Compatible` 重打 `nsis-updater/` 的做法一致）、`fixed`（载荷带 `WebView2/`，不检测）。
 - `minimumWebview2Version` 当前未配置，不实现。
 
+### 6.3.1 Visual C++ v14 运行库（Card H）
+
+- bundler 用 `object` 解析每个 **InstalledFile** PE（包括资源目录中的 DLL 与生成的卸载器），匹配不区分大小写的 `vcruntime140*.dll`、`msvcp140*.dll`、`concrt140.dll`、`vcomp140.dll` 导入。最低版本取所有匹配文件的 `14.<MinorLinkerVersion>.0.0` 最大值，架构取目标 triple；非 PE 不参与，损坏的 PE 拒绝打包。已发布 rc.2 的 x64 载荷导出最低 `14.51.0.0`。
+- manifest 增加可选 `VcRuntimeRequirement { minimum: Version, architecture }` 与来源；四段版本按数字比较，接受 `major.minor[.build[.revision]]`。载荷/locator 格式由 3 升为 **4**，旧布局拒绝；卸载 record JSON 保持 2，运行库不属于卸载文件。
+- `[vc-runtime] minimum` 仅允许提高已检测的依赖下限，降低时报错；未检测到导入时不会凭空创建依赖。`skip = true` 显式禁用。没有依赖时不带 redist、不联网、不提权。
+- 完整安装器 CI 传 `--vc-redist embed=<vc_redist.<arch>.exe>`，文件是辅助条目 `VcRedist`，只在临时目录展开。updater 传 `--vc-redist download`，通过与 WebView2 相同的 `URLDownloadToFileW` 获取；发现依赖却没有提供来源时打包报错，避免默默生成不可离线使用的完整安装器。bundler 不联网。
+- 来源：[Microsoft Learn：Latest supported Visual C++ Redistributable downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)。永久 v14 链接为 `https://aka.ms/vc14/vc_redist.x64.exe`、`https://aka.ms/vc14/vc_redist.arm64.exe`。2026-10-24 主机 `curl -I -L` 验证两个链接均经 `/vs/18/release/` 重定向到 `download.visualstudio.microsoft.com` 并返回 **200**；不把当前具体版本 URL 固化。Microsoft 要求 redistributable 版本不低于构建工具版本。
+- 检测 HKLM **32 位视图** `SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\<x64|arm64>`：`Installed=1`，读取 DWORD `Major/Minor/Bld/Rbld`，缺失或非法值报告错误。移植 `nyanpasu-windows-dependencies/src/dependency.rs::visual_cpp_runtime` 的逻辑，避免该 crate 的 Windows 0.100 / WinRT 依赖进入静态 CRT stub；本工程沿用 Windows 0.62。
+- 安装和 `/UPDATE` 都检测；足够新则记录版本并跳过。缺失/过旧时先验证 WinVerifyTrust Authenticode 信任及已验证签署证书的组织字段严格等于 **Microsoft Corporation**，然后通过自己的 `InstallVcRuntime` 提权任务运行 `/install /quiet /norestart`。未提权只请求一次自提权；已提权在进程内执行，不让 redist 自行触发第二次 UAC。提权端再次验证并保持只允许读共享的文件句柄直到子进程结束，防止验证后替换文件。
+- 为离线 embed 验签使用缓存证书链、不联网获取吊销信息；仍校验文件签名、证书信任链及时间戳。无法建立信任时不执行，走同一失败策略。运行库安装可能耗时数分钟，不复用服务命令的 30 秒超时。
+- `0`、`3010`、`1638` 是成功状态；`3010` 发出 `RebootRequired` 并记录到 snapshot/log，完成页显示六语言重启建议。尝试安装后重新检测并记录版本；成功退出但版本仍不满足也警告。
+- 下载、签名、提权拒绝、异常退出等失败：交互模式询问“是否在没有 Visual C++ 运行库的情况下继续？部分内核和服务可能无法启动”；拒绝则中止。`/P`、`/S` 记录具体原因并继续（主程序本身不依赖此运行库）。进度使用 typed `VcRuntime` step / `InstallingVcRuntime` detail，页面流与策略留在 core；六语言翻译在 Slint。
+
 ### 6.4 命令行
 
 | 参数                        | 语义                                                                     | 来源           |
@@ -253,6 +267,7 @@ nyanpasu-bundler pack
   --app-dir backend/target/x86_64-pc-windows-msvc/release
   --stub <nyanpasu-installer.exe>
   --webview2 embed|download|fixed[=<dir>]
+  [--vc-redist embed=<path-to-redist>|download]
   --out <dir>
   [--sign-command "<template with {file}>"]
   [--updater-zip]
@@ -290,6 +305,11 @@ dir-pointer = { key = 'Software\Clash Nyanpasu', value = 'AppDir' }
 [integrations]
 run-value = 'Clash Nyanpasu'
 protocols = ['clash', 'clash-nyanpasu']
+
+# 通常不配置：自动从 PE 导入表推导。仅在需要提高下限时启用。
+# [vc-runtime]
+# minimum = '14.51.36231.0'
+# skip = true # 显式禁用（与 minimum 是独立选择）
 ```
 
 插件本身编译在 stub 里；配置只决定开关与参数，写进 manifest 供运行时读取。`{ProgramData}` 等占位符在运行时按 Known Folder 解析。产品专有的路径与进程名全部来自配置，因此 E2E 可以用不同身份的测试产品在开发机上运行，而不会触及真实安装、服务或进程。

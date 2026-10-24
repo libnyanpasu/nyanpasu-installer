@@ -23,6 +23,13 @@ fn main() -> snafu::Report<nyanpasu_bundler::pack::Error> {
         } = Cli::parse();
         let output = pack(&args)?;
         println!("{}", output.setup.display());
+        if let Some(requirement) = output.manifest.vc_runtime {
+            println!(
+                "VC++ requirement: {} ({})",
+                requirement.minimum,
+                requirement.architecture.label()
+            );
+        }
         if let Some(zip) = output.updater_zip {
             println!("{}", zip.display());
         }

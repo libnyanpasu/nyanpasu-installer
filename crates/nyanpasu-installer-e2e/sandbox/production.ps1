@@ -7,7 +7,7 @@ function Check([bool]$Value,[string]$Name) { if(-not $Value) { throw "FAIL: $Nam
 function Save-Log([string]$Name) { Copy-Item -LiteralPath "$env:TEMP\Clash Nyanpasu-installer.log" -Destination "C:\e2e-output\$Name.log" -ErrorAction SilentlyContinue }
 function Run-Installer([string]$Exe,[string]$Arguments) {
     $p=Start-Process -FilePath $Exe -ArgumentList $Arguments -PassThru
-    if(-not $p.WaitForExit(180000)) { throw "Timeout: $Exe $Arguments" }
+    if(-not $p.WaitForExit(600000)) { throw "Timeout: $Exe $Arguments" }
     Check ($p.ExitCode -eq 0) "$Arguments exit 0"
 }
 function Service-Running {
@@ -46,9 +46,16 @@ try {
     $results.elevated=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $results.uac=(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
     if($results.uac -eq 0) { $results.limitations += 'Sandbox UAC is off: consent/refusal and a genuine medium-integrity Explorer-token relaunch require a UAC-enabled VM. Elevated app writes HKLM autostart; missing HKCU entries are seeded explicitly.' }
-    Copy-Item C:\e2e-input\vc-runtime\source\*.dll C:\Windows\System32\ -Force
-    $results.runtime='VC145 runtime copied from Microsoft Visual Studio redistributable into guest System32; released sidecars require VCRUNTIME140.dll'
-    Check (Test-Path 'C:\Windows\System32\vcruntime140.dll') 'VC++ runtime prerequisite installed in Sandbox'
+    $runtimeKey='HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
+    Check (-not (Test-Path $runtimeKey)) 'clean Sandbox has no registered VC++ runtime'
+    $results.runtimeBefore=$null
+    if($Scenario -in @('update','tauri1')) {
+        # rc.1 needs the runtime too. Establish its baseline using the real redist
+        # inside this guest; fresh scenarios independently test installer acquisition.
+        $baseline=Start-Process C:\e2e-input\baseline-vc-redist.exe -ArgumentList '/install /quiet /norestart' -PassThru -Wait
+        Check ($baseline.ExitCode -in @(0,3010,1638)) 'guest baseline redist succeeds'
+        $results.runtimeBaseline=Get-ItemProperty $runtimeKey | Select-Object Installed,Major,Minor,Bld,Rbld
+    }
     # Exercise both hidden entry points without relying on Sandbox UAC consent.
     foreach($context in @('elevated','user')) {
         $hive=if($context -eq 'elevated') {'HKLM'} else {'HKCU'}
@@ -75,6 +82,19 @@ try {
         Check (-not (Test-Path "$install\install-manifest.json")) 'old NSIS installation has no modern record'
         $oldUninstaller=(Get-FileHash "$install\uninstall.exe").Hash
     } else { Run-Installer $setup "/S /CurrentUser /D=$install"; Verify-Payload }
+    if($Scenario -notin @('update','tauri1')) {
+        $runtime=Get-ItemProperty $runtimeKey
+        Check ($runtime.Installed -eq 1 -and ([Version]("{0}.{1}.{2}.{3}" -f $runtime.Major,$runtime.Minor,$runtime.Bld,$runtime.Rbld)) -ge [Version]'14.51.0.0') 'our installer installs VC++ >= 14.51 on clean Sandbox'
+        $runtime | Select-Object Installed,Major,Minor,Bld,Rbld | ConvertTo-Json | Out-File -Encoding utf8 C:\e2e-output\vc-runtime-after.json
+        Save-Log 'fresh-installer'
+        $freshLog=Get-Content "$env:TEMP\Clash Nyanpasu-installer.log" -Raw
+        Check ($freshLog -match 'redistributable exit (0|3010|1638)') 'fresh installer executed verified redistributable'
+        $core=Start-Process "$install\clash-rs.exe" -ArgumentList '--version' -PassThru -Wait -RedirectStandardOutput C:\e2e-output\vc-core-stdout.txt -RedirectStandardError C:\e2e-output\vc-core-stderr.txt
+        Check ($core.ExitCode -eq 0) 'VC-dependent clash-rs launches successfully'
+        Run-Installer $setup "/S /UPDATE /D=$install"
+        Save-Log 'runtime-present-installer'
+        Check ((Get-Content "$env:TEMP\Clash Nyanpasu-installer.log" -Raw) -match 'skipped: installed runtime satisfies minimum') 'already present runtime is skipped during update'
+    }
     New-Item "$data\config" -ItemType Directory -Force | Out-Null
     Copy-Item C:\e2e-tools\production-settings.yaml "$data\config\application.yaml"
     Copy-Item C:\e2e-tools\production-clash.yaml "$data\config\clash-config.yaml"
@@ -124,6 +144,8 @@ try {
         Verify-Payload
         Check (Test-Path 'HKCU:\Software\Classes\clash-nyanpasu') 'protocols retained through update'
         Save-Log 'update-installer'
+        Check ((Get-Content "$env:TEMP\Clash Nyanpasu-installer.log" -Raw) -match 'skipped: installed runtime satisfies minimum') 'update detects and skips baseline runtime'
+        Get-ItemProperty $runtimeKey | Select-Object Installed,Major,Minor,Bld,Rbld | ConvertTo-Json | Out-File -Encoding utf8 C:\e2e-output\vc-runtime-after.json
     }
     [IO.File]::WriteAllText("$install\user-unrecorded.txt",'keep this file')
     New-Item 'HKCU:\Software\Classes\clash\shell\open\command' -Force | Out-Null
@@ -193,6 +215,7 @@ finally {
     foreach($root in @("$env:APPDATA\Clash Nyanpasu","$env:LOCALAPPDATA\Clash Nyanpasu")) {
         if(Test-Path $root) { Copy-Item -LiteralPath $root -Destination ('C:\e2e-output\'+[IO.Path]::GetFileName([IO.Path]::GetDirectoryName($root))+'-appdata') -Recurse -Force -ErrorAction Continue }
     }
+    Get-ChildItem -Path "$env:TEMP\dd_vcredist*",'C:\Windows\Temp\dd_vcredist*' -File -ErrorAction SilentlyContinue | Copy-Item -Destination C:\e2e-output -Force -ErrorAction SilentlyContinue
     Get-CimInstance Win32_Process | Select-Object Name,ProcessId,ExecutablePath,CommandLine | ConvertTo-Json | Out-File -Encoding utf8 C:\e2e-output\processes-final.json
     Get-ChildItem C:\e2e -Recurse -ErrorAction SilentlyContinue | Select-Object FullName,Length | ConvertTo-Json | Out-File -Encoding utf8 C:\e2e-output\files-final.json
     foreach($hive in @('HKCU','HKLM')) { & reg.exe query "${hive}\Software\Microsoft\Windows\CurrentVersion\Uninstall\Clash Nyanpasu" /s 2>&1 | Out-File "C:\e2e-output\$hive-uninstall.txt" }

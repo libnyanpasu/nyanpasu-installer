@@ -90,6 +90,7 @@ pub fn builtins() -> Vec<Box<dyn Plugin>> {
         Box::new(remove_integrations::RemoveIntegrations::default()),
         Box::new(remove_app_data::RemoveAppData),
         Box::new(webview::WebView2),
+        Box::new(crate::vc_runtime::VcRuntime),
     ]
 }
 

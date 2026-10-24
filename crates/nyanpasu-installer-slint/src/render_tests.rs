@@ -40,6 +40,7 @@ impl Platform for HeadlessPlatform {
 }
 fn sample() -> Snapshot {
     Snapshot {
+        reboot_required: false,
         product: Product {
             name: "Clash Nyanpasu".into(),
             manufacturer: "Nyanpasu".into(),
@@ -252,6 +253,21 @@ fn cases() -> Vec<(String, Snapshot)> {
     });
     cases.push(("progress-elevation-declined".into(), prompt));
     cases.push(("progress-log".into(), progress.clone()));
+    let mut vc = progress.clone();
+    vc.detail = Detail::InstallingVcRuntime;
+    vc.steps.insert(
+        0,
+        Step {
+            kind: StepKind::VcRuntime,
+            state: StepState::Running,
+        },
+    );
+    cases.push(("progress-vc-runtime".into(), vc.clone()));
+    vc.pending_prompt = Some(PendingPrompt {
+        id: 99,
+        prompt: Prompt::VcRuntimeFailed,
+    });
+    cases.push(("progress-vc-runtime-failed".into(), vc));
     let mut waiting = progress.clone();
     waiting.detail = Detail::WaitingForApp {
         name: "Example Test.exe".into(),
@@ -279,6 +295,9 @@ fn cases() -> Vec<(String, Snapshot)> {
         .unwrap()
         .1
         .clone();
+    done.reboot_required = true;
+    cases.push(("finished-reboot-required".into(), done.clone()));
+    done.reboot_required = false;
     done.choices.maintenance = Maintenance::Uninstall;
     done.actions.clear();
     cases.push(("finished-uninstall".into(), done));

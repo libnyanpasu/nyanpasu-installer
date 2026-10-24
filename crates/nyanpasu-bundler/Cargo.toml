@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 clap.workspace = true
 editpe.workspace = true
+object.workspace = true
 glob.workspace = true
 nyanpasu-installer-format = { path = '../nyanpasu-installer-format' }
 semver.workspace = true

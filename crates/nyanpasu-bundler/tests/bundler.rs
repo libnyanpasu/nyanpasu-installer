@@ -23,6 +23,143 @@ use tempfile::TempDir;
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 
+fn imported_pe(dll: &str, minor: u8) -> Vec<u8> {
+    let mut bytes = pe();
+    bytes[0x9a] = 14;
+    bytes[0x9b] = minor;
+    let put = |b: &mut [u8], at, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    // Import descriptor and its null terminator in .text; no symbols are needed
+    // to establish the DLL dependency (also covers ordinal-only importers).
+    put(&mut bytes, 0x188 + 8, 0x200);
+    put(&mut bytes, 0x98 + 120, 0x1020);
+    put(&mut bytes, 0x98 + 124, 40);
+    put(&mut bytes, 0x220 + 12, 0x1060);
+    bytes[0x260..0x260 + dll.len()].copy_from_slice(dll.as_bytes());
+    bytes
+}
+
+#[test]
+fn vc_requirement_uses_real_pe_import_descriptors_and_max_linker_minor() {
+    use nyanpasu_bundler::vc_runtime::{Options, apply_override, derive, inspect_pe};
+    use nyanpasu_installer_format::vc_runtime::{Architecture, Version};
+    assert_eq!(inspect_pe(&pe()).unwrap(), None);
+    assert_eq!(inspect_pe(b"ordinary resource").unwrap(), None);
+    assert!(inspect_pe(b"MZ corrupt PE").is_err());
+    for name in [
+        "VCRUNTIME140.dll",
+        "vcruntime140_1.DLL",
+        "msvcp140.dll",
+        "MSVCP140_ATOMIC_WAIT.dll",
+        "concrt140.dll",
+        "VCOMP140.DLL",
+    ] {
+        assert_eq!(
+            inspect_pe(&imported_pe(name, 51)).unwrap(),
+            Some(Version([14, 51, 0, 0])),
+            "{name}"
+        );
+    }
+    assert_eq!(inspect_pe(&imported_pe("msvcp120.dll", 99)).unwrap(), None);
+    let dir = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = [39, 51, 42]
+        .into_iter()
+        .map(|minor| {
+            let path = dir.path().join(format!("{minor}.dll"));
+            write(&path, imported_pe("vcruntime140.dll", minor));
+            path
+        })
+        .collect();
+    let req = derive(paths, Architecture::X64, &Options::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(req.minimum, Version([14, 51, 0, 0]));
+    assert_eq!(req.architecture, Architecture::X64);
+    for (value, ok) in [
+        ("14.50", false),
+        ("14.51", true),
+        ("14.51.36231.0", true),
+        ("15.0", false),
+    ] {
+        let options = Options {
+            minimum: Some(value.parse().unwrap()),
+            skip: false,
+        };
+        let result = apply_override(Some(req.minimum), Architecture::Arm64, &options);
+        assert_eq!(result.is_ok(), ok);
+        if ok {
+            assert_eq!(result.unwrap().unwrap().minimum, options.minimum.unwrap());
+        }
+    }
+    assert!(
+        apply_override(
+            None,
+            Architecture::X64,
+            &Options {
+                minimum: Some(req.minimum),
+                skip: false
+            }
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        apply_override(
+            Some(req.minimum),
+            Architecture::X64,
+            &Options {
+                minimum: None,
+                skip: true
+            }
+        )
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
+fn vc_pack_embeds_auxiliary_and_excludes_it_from_requirement_scan() {
+    use nyanpasu_bundler::pack::VcRedistSource;
+    use nyanpasu_installer_format::vc_runtime::{VcRedistMode, Version};
+    let (dir, mut args) = fixture();
+    write(
+        dir.path().join("resources/runtime.dll"),
+        imported_pe("msvcp140.dll", 51),
+    );
+    let redist = dir.path().join("redist.exe");
+    write(&redist, imported_pe("vcruntime140.dll", 99));
+    assert!(matches!(
+        pack::pack(&args),
+        Err(pack::Error::ValidateVcRedist)
+    ));
+    args.vc_redist = Some(VcRedistSource::Embed(redist));
+    let packed = pack::pack(&args).unwrap();
+    assert_eq!(
+        packed.manifest.vc_runtime.unwrap().minimum,
+        Version([14, 51, 0, 0])
+    );
+    assert_eq!(packed.manifest.vc_redist, Some(VcRedistMode::Embed));
+    assert!(
+        packed
+            .manifest
+            .entries
+            .iter()
+            .any(|e| e.kind == EntryKind::VcRedist)
+    );
+    args.vc_redist = Some(VcRedistSource::Download);
+    let packed = pack::pack(&args).unwrap();
+    assert_eq!(packed.manifest.vc_redist, Some(VcRedistMode::Download));
+    assert!(
+        !packed
+            .manifest
+            .entries
+            .iter()
+            .any(|e| e.kind == EntryKind::VcRedist)
+    );
+    write(&args.installer_config, "[vc-runtime]\nskip = true\n");
+    args.vc_redist = None;
+    assert!(pack::pack(&args).unwrap().manifest.vc_runtime.is_none());
+}
+
 #[test]
 fn merge_fixture_overrides_and_rfc7386_semantics() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -92,7 +229,11 @@ fn fixture() -> (TempDir, PackArgs) {
     );
     write(
         dir.path().join("app/test-app.exe"),
-        b"MZ __TAURI_BUNDLE_TYPE_VAR_UNK __TAURI_BUNDLE_TYPE_VAR_UNK",
+        [
+            pe(),
+            b"__TAURI_BUNDLE_TYPE_VAR_UNK __TAURI_BUNDLE_TYPE_VAR_UNK".to_vec(),
+        ]
+        .concat(),
     );
     write(
         dir.path().join(format!("sidecar/helper-{TARGET}.exe")),
@@ -110,6 +251,7 @@ fn fixture() -> (TempDir, PackArgs) {
         app_dir: dir.path().join("app"),
         stub: dir.path().join("stub.exe"),
         webview2: WebView2Source::Download,
+        vc_redist: None,
         webview2_bootstrapper: None,
         out: dir.path().join("out"),
         sign_command: None,
@@ -192,7 +334,11 @@ fn end_to_end_all_variants_and_signing_order() {
     assert_eq!(files["resources/sub/日本語.txt"], b"resource");
     assert_eq!(
         files["test-app.exe"],
-        b"MZ __TAURI_BUNDLE_TYPE_VAR_NSS __TAURI_BUNDLE_TYPE_VAR_NSSFAKECERT"
+        [
+            pe(),
+            b"__TAURI_BUNDLE_TYPE_VAR_NSS __TAURI_BUNDLE_TYPE_VAR_NSSFAKECERT".to_vec()
+        ]
+        .concat()
     );
     assert!(files["helper.exe"].ends_with(b"FAKECERT"));
     assert!(files["uninstall.exe"].ends_with(b"FAKECERT"));
@@ -210,7 +356,11 @@ fn end_to_end_all_variants_and_signing_order() {
     );
     assert_eq!(
         fs::read(args.app_dir.join("test-app.exe")).unwrap(),
-        b"MZ __TAURI_BUNDLE_TYPE_VAR_UNK __TAURI_BUNDLE_TYPE_VAR_UNK"
+        [
+            pe(),
+            b"__TAURI_BUNDLE_TYPE_VAR_UNK __TAURI_BUNDLE_TYPE_VAR_UNK".to_vec()
+        ]
+        .concat()
     );
     assert_eq!(fs::read(&args.stub).unwrap(), pe());
     let calls = fs::read_to_string(log).unwrap();

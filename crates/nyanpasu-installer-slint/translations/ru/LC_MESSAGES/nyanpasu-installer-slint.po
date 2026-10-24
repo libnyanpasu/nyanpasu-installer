@@ -275,3 +275,18 @@ msgstr "Продолжить удаление, сохранив эти служ�
 
 msgid "Continue uninstalling"
 msgstr "Продолжить удаление"
+
+msgid "Installing Visual C++ runtime"
+msgstr "Установка среды выполнения Visual C++"
+
+msgid "A restart is recommended to finish installing the Visual C++ runtime."
+msgstr "Для завершения установки среды выполнения Visual C++ рекомендуется перезагрузка."
+
+msgid "Visual C++ runtime unavailable"
+msgstr "Среда выполнения Visual C++ недоступна"
+
+msgid "Continue without the Visual C++ runtime? Some cores and the service may not start."
+msgstr "Продолжить без среды выполнения Visual C++? Некоторые ядра и служба могут не запуститься."
+
+msgid "Continue"
+msgstr "Продолжить"
