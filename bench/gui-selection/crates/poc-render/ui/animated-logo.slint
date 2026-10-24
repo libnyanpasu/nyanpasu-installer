@@ -1,0 +1,167 @@
+// The app's About logo (clash-nyanpasu animated-logo.tsx) with its curves and
+// timings. Slint has no blur filter, so the entrance only fades and scales.
+// The outer transform carries the entrance and the click shake, as motion's
+// controls do; the logo inside carries the sway, as the Web Animation does.
+export component AnimatedLogo inherits Rectangle {
+    in property <length> size: 128px;
+    // Off: the logo stands still, for measuring the page without animation.
+    in property <bool> animated: true;
+    width: root.size;
+    height: root.size;
+
+    // 2 → 1 on entrance; the logo fades in along with it.
+    property <float> entrance: root.animated ? 2 : 1;
+    animate entrance { duration: 1s; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+    property <angle> shake-rotation;
+    property <float> shake-scale: 1;
+    property <duration> shake-rotation-duration;
+    property <duration> shake-scale-duration;
+    property <easing> shake-easing: cubic-bezier(0.1, 0.8, 0.2, 1);
+    animate shake-rotation { duration: root.shake-rotation-duration; easing: root.shake-easing; }
+    animate shake-scale { duration: root.shake-scale-duration; easing: root.shake-easing; }
+
+    property <angle> sway-rotation;
+    property <float> sway-scale: 1;
+    property <bool> swaying;
+    // Cancelling the sway drops it at once, as Animation.cancel() does.
+    animate sway-rotation, sway-scale {
+        duration: root.swaying ? 600ms : 0ms;
+        easing: cubic-bezier(0.45, 0.05, 0.55, 0.95);
+    }
+
+    property <int> intensity;
+    property <float> direction: 1;
+    property <[angle]> shake-keys: [0deg];
+    property <int> shake-step;
+
+    init => {
+        root.entrance = 1;
+    }
+
+    // Each quarter of the 2.4 s sway aims at its keyframe: up, rest, down, rest.
+    property <int> sway-beat;
+    function sway-to(beat: int) {
+        root.sway-rotation = mod(beat, 4) == 0 ? 2deg : mod(beat, 4) == 2 ? -2deg : 0deg;
+        root.sway-scale = mod(beat, 4) == 0 ? 1.02 : mod(beat, 4) == 2 ? 0.98 : 1;
+    }
+    function start-sway() {
+        root.swaying = true;
+        root.sway-beat = 0;
+        root.sway-to(0);
+    }
+    function stop-sway() {
+        root.swaying = false;
+        root.sway-rotation = 0deg;
+        root.sway-scale = 1;
+    }
+    // The sway starts once the entrance has landed, unless a click came first.
+    property <bool> entered: !root.animated;
+    Timer {
+        interval: 1s;
+        running: !root.entered;
+        triggered => {
+            root.entered = true;
+            if root.intensity == 0 {
+                root.start-sway();
+            }
+        }
+    }
+    Timer {
+        interval: 600ms;
+        running: root.swaying;
+        triggered => {
+            root.sway-beat += 1;
+            root.sway-to(root.sway-beat);
+        }
+    }
+
+    // A click shakes harder the more often it comes, alternating direction.
+    public function shake() {
+        root.intensity = min(12, root.intensity + 1);
+        let d = root.direction;
+        root.direction = -d;
+        let amp = 4 + pow(root.intensity, 1.4) * 0.8;
+        root.stop-sway();
+        root.shake-easing = cubic-bezier(0.1, 0.8, 0.2, 1);
+        root.shake-scale-duration = 500ms;
+        root.shake-scale = 1 + min(0.75, pow(root.intensity, 1.3) * 0.03);
+        root.shake-keys = [-amp * d * 1deg, amp * d * 1deg, -amp * 0.8 * d * 1deg, amp * 0.8 * d * 1deg, 0deg];
+        root.shake-rotation-duration = 0ms;
+        root.shake-rotation = root.shake-keys[0];
+        root.shake-rotation-duration = 125ms;
+        root.shake-step = 1;
+        root.shake-rotation = root.shake-keys[1];
+        // Changing the interval restarts a running timer: the reset waits a
+        // full second after the last click.
+        reset.interval = reset.interval == 1000ms ? 1001ms : 1000ms;
+        reset.running = true;
+    }
+    Timer {
+        interval: 125ms;
+        running: root.shake-step > 0;
+        triggered => {
+            root.shake-step += 1;
+            root.shake-rotation = root.shake-keys[root.shake-step];
+            if root.shake-step >= 4 {
+                root.shake-step = 0;
+            }
+        }
+    }
+    reset := Timer {
+        interval: 1000ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.intensity = 0;
+            root.shake-easing = cubic-bezier(0.22, 1, 0.36, 1);
+            root.shake-scale-duration = 400ms;
+            root.shake-rotation-duration = 400ms;
+            root.shake-scale = 1;
+            root.shake-rotation = 0deg;
+            resume.running = true;
+        }
+    }
+    resume := Timer {
+        interval: 400ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.intensity == 0 {
+                root.start-sway();
+            }
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: "Animate logo";
+    accessible-action-default => { root.shake(); }
+    Rectangle {
+        transform-scale: root.entrance * root.shake-scale;
+        transform-rotation: root.shake-rotation;
+        opacity: 2 - root.entrance;
+        Image {
+            source: @image-url("logo.svg");
+            image-fit: contain;
+            width: parent.width;
+            height: parent.height;
+            transform-scale: root.sway-scale;
+            transform-rotation: root.sway-rotation;
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.shake();
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea {
+        clicked => {
+            focus.focus();
+            root.shake();
+        }
+    }
+}

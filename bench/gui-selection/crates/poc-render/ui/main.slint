@@ -1,0 +1,69 @@
+import { Button, CheckBox, Palette } from "std-widgets.slint";
+import { AnimatedLogo } from "animated-logo.slint";
+
+// The installer's finish page on Mica: base, translucent content layer and
+// the animated logo. The banner is the bench's first-frame sentinel.
+export component RenderWindow inherits Window {
+    in property <bool> mica;
+    in property <bool> animated: true;
+    title: "poc-render";
+    preferred-width: 640px;
+    preferred-height: 480px;
+    background: root.mica ? transparent : (Palette.color-scheme == ColorScheme.dark ? #202020 : #f3f3f3);
+    default-font-size: 14px;
+    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    VerticalLayout {
+        Rectangle {
+            height: 48px;
+            background: #0F6CBD;
+            Text {
+                x: 32px;
+                text: "Clash Nyanpasu";
+                color: white;
+                font-size: 18px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: root.dark ? #3a3a3a4c : #ffffff80;
+            VerticalLayout {
+                padding: 32px;
+                spacing: 10px;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    AnimatedLogo { animated: root.animated; }
+                }
+                Text {
+                    text: "Clash Nyanpasu 2.0.0 已安装完成";
+                    color: Palette.foreground;
+                    font-size: 21px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "可以在开始菜单中找到它。";
+                    color: Palette.foreground.with-alpha(0.68);
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    CheckBox { text: "立即启动 Clash Nyanpasu"; checked: true; }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 60px;
+            padding: 14px;
+            padding-left: 24px;
+            padding-right: 24px;
+            alignment: end;
+            Button { text: "完成"; primary: true; clicked => { root.finish(); } }
+        }
+    }
+    callback finish();
+}

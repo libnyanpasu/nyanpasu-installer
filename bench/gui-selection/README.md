@@ -11,8 +11,11 @@ results are reported in [docs/benchmark/gui-report.md](../../docs/benchmark/gui-
 | `poc-slint`      | Slint, winit backend, software renderer                                             |
 | `poc-iced`       | Iced; feature `gpu` (default, wgpu + tiny-skia fallback) or `soft` (tiny-skia only) |
 | `poc-reactor`    | windows-reactor (WinUI 3), self-contained Windows App SDK runtime                   |
+| `poc-render`     | Finish page with the animated logo on Mica, one Slint renderer per feature          |
 | `fake-app`       | Stand-in installed application for update handoff                                   |
 | `bench`          | Measurement driver                                                                  |
+
+`poc-wpf/` (not a crate) is the WPF reference for the renderer benchmark: .NET 10, Fluent theme.
 
 ## Reproduce
 
@@ -45,3 +48,17 @@ windows do not affect `t_frame_ms`; the `warm-screen` samples read the screen in
 the Windows window-open animation.
 
 Raw results are JSON lines under `results/`; every record carries `host_elevated`.
+
+### Renderer benchmark (report §11)
+
+```sh
+./build-render.sh                                 # software, femtovg, femtovg-wgpu, skia, vello
+./build-skia-static.sh                            # Skia from source with the static CRT; needs LLVM
+(cd poc-wpf && dotnet publish -c Release -r win-x64 --self-contained false -o ../target/stage/poc-wpf)
+(cd poc-wpf && dotnet publish -c Release -r win-x64 --self-contained true -o ../target/stage/poc-wpf-sc)
+./run-render.sh                                   # host: first frame, memory, 10 s animated and static
+python sandbox/run_render_sandbox.py --reps 2     # clean system, vGPU on; then --reps 1 --vgpu Disable
+python summarize-render.py
+```
+
+Windows Sandbox runs one instance at a time; close any other Sandbox first.

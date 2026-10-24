@@ -1,0 +1,8 @@
+{"label": "software", "files": 1, "bytes": 8352256, "xz_bytes": 3621732}
+{"label": "femtovg", "files": 1, "bytes": 8264192, "xz_bytes": 3631068}
+{"label": "femtovg-wgpu", "files": 1, "bytes": 10959872, "xz_bytes": 4568588}
+{"label": "skia", "files": 1, "bytes": 15920128, "xz_bytes": 6260812}
+{"label": "skia-dyncrt", "files": 1, "bytes": 15404032, "xz_bytes": 6068308}
+{"label": "vello", "files": 1, "bytes": 11247616, "xz_bytes": 4557932}
+{"label": "wpf-fd", "files": 4, "bytes": 182343, "xz_bytes": 68508}
+{"label": "wpf-sc", "files": 399, "bytes": 145991046, "xz_bytes": 43832804}

@@ -6,6 +6,8 @@
 
 **基线：** `main@0f7c150a1`；`rustc 1.101.0-nightly (822182db4 2026-10-13)`；Windows 11 Pro 10.0.26300（Insider），i9-14900KF，RTX 4090，主显示器 200% 缩放。
 
+**补测：** Slint 各渲染器与 WPF 在 Mica 与 logo 动画下的对比见 [§11](#11-补测slint-渲染器与-wpf-对照2026-10-25)（2026-10-25）。
+
 **结论摘要（只陈述测量结果，不做选型）：**
 
 - **体积**：Win32 为 376 KB 的单个 exe；Iced 软渲染 2.5 MB、Iced 默认 5.3 MB、Slint 8.6 MB，都是单文件。reactor 的交付物是 207 个文件、61 MB（xz 后 14.8 MB），而且不能做成单文件。
@@ -166,3 +168,110 @@
 - 进度页测试的第一次运行中，测量器传给 PoC 的载荷与目标目录是相对路径，而 PoC 以自己所在目录为工作目录，导致找不到载荷；改为绝对路径后，进度页与交接测试全部重跑。
 - Windows Sandbox 的 `LogonCommand` 在本机没有执行；改用 `wsb start/connect/exec` 驱动。`wsb` 的本地 gRPC 连接会经过环境中的 HTTP 代理而失败，脚本因此去掉了代理变量。
 - 托管的 `System.Windows.Automation` 把 ComCtl32 v6 控件都报告为 `Pane`；改用原生 `IUIAutomation`。
+
+## 11. 补测：Slint 渲染器与 WPF 对照（2026-10-25）
+
+**目的**：安装完成页要放应用 About 页的 logo 动画（入场模糊、淡入、缩放，2.4 s 周期的旋转加缩放摇摆，点击抖动）。Slint 1.18.1 的软件渲染器不支持旋转和缩放（`rotate`/`scale` 是空的 TODO，master 同样如此，见 [nyanpasu-installer#2](https://github.com/libnyanpasu/nyanpasu-installer/issues/2)）。本节测量 Slint 其他渲染器能否支撑这套动画、代价多大，并以 WPF 作对照。
+
+**PoC**：`bench/gui-selection/crates/poc-render`，用安装器完成页的 Mica 分层（透明底、`LayerFillColorDefault` 内容层）和 logo 动画，每种渲染器单独编一个 exe。动画按 `animated-logo.tsx` 的曲线与时长实现，旋转和缩放用 `transform-rotation`/`transform-scale`。Slint 没有作用于元素本身的模糊（master 新增的 `backdrop-blur` 只模糊背后内容，也只有 Skia 支持），所以入场只淡入、缩放，不模糊。WPF 对照（`bench/gui-selection/poc-wpf`，.NET 10、`ThemeMode="System"` 的 Fluent 主题自带 Mica）用 `BlurEffect`、`RotateTransform`、`ScaleTransform` 与 `KeySpline` 完整复刻，包括模糊。
+
+**条件**：同 §1 的主机（i9-14900KF、RTX 4090、Windows 11 10.0.26300），显示器 3840×2160、**160 Hz**、200% 缩放。Slint 的 winit 后端按显示器刷新率出帧（`frame_throttle.rs` 的 `TimerBasedFrameThrottle`），没有限制帧率的接口，所以 Slint 的动画开销按每秒 160 帧计。WPF 动画默认上限 60 fps；`wpf-160` 用 `--fps 160` 改写 `Timeline.DesiredFrameRate`，CPU 几乎不变，无法确认 WPF 实际的出帧率。测量器 `bench start` 新增 `--measure-ms`（稳定后再测一段时间的进程 CPU、GPU 3D 引擎平均占用与显存，取自 `GPU Engine`/`GPU Process Memory` 性能计数器）与 `--candidate-arg`。原始数据：`results/render-*.jsonl`；汇总：`python summarize-render.py`。
+
+### 11.1 Windows 上各渲染器用的图形接口
+
+来自 Slint 1.18.1 源码：
+
+| 渲染器 | 接口 | 依据 |
+| --- | --- | --- |
+| `software` | CPU 光栅化，softbuffer 提交 | `i-slint-renderer-software` |
+| `femtovg` | OpenGL（glutin/WGL） | `renderer/femtovg.rs` |
+| `femtovg-wgpu` | wgpu 30，Windows 上排除 GL，即 DX12 或 Vulkan | `i-slint-core/graphics/wgpu_30.rs` `default_backends_to_avoid` |
+| `skia` | Skia，默认经 wgpu 走 Direct3D 12 | `i-slint-renderer-skia/lib.rs:239` |
+| `skia-opengl` | Skia，OpenGL | 同上 |
+| `skia-software` | Skia CPU 光栅化 | `software_surface.rs` |
+| `vello` | Vello（anyrender），wgpu 29 | `i-slint-backend-winit` 的 `renderer-vello` |
+
+### 11.2 体积与构建
+
+来源：`results/render-size.jsonl`（`z` 档、fat LTO、静态 CRT，与 §2 相同）。
+
+| 方案 | 文件数 | 未压缩 | xz 后 |
+| --- | ---: | ---: | ---: |
+| software | 1 | 8.35 MB | 3.62 MB |
+| femtovg | 1 | 8.26 MB | 3.63 MB |
+| femtovg-wgpu | 1 | 10.96 MB | 4.57 MB |
+| skia（含 skia-opengl、skia-software） | 1 | 15.92 MB | 6.26 MB |
+| vello | 1 | 11.25 MB | 4.56 MB |
+| wpf（框架依赖） | 4 | 0.18 MB | 0.07 MB |
+| wpf（自包含） | 399 | 146.0 MB | 43.8 MB |
+
+- **Skia 需要从源码编译**：rust-skia 只发布动态 CRT 的预编译库，静态 CRT 组合会 404（`skia-binaries-…-static.tar.gz`），`skia-bindings` 随即从源码编译 Skia。本机需要 LLVM（`LLVM_HOME`）、为 git 开 `core.longpaths`、用 `SKIA_GN_ARGS` 指定不在 C 盘的 Windows SDK，并把 target 目录放在盘符根附近（ninja 在超过 `MAX_PATH` 的路径上失败），见 `build-skia-static.sh`。首次构建 812 s。动态 CRT 版只有 15.40 MB，但干净系统上缺 VC++ 运行库，安装器不能用。
+- WPF 框架依赖版要求机器上已有 .NET 10 Desktop Runtime；Windows 不自带。自包含版 399 个文件，WPF 不支持裁剪。
+
+### 11.3 Mica
+
+方法：打开 PoC 并激活窗口，读页脚（窗口底层）一个屏幕像素的颜色，不保存截图。对照：`software --no-mica`（纯色底）为 32,32,32。
+
+| 方案 | 页脚像素 | 结论 |
+| --- | --- | --- |
+| software | 37,30,27 | Mica |
+| femtovg | 36,30,29 | Mica |
+| skia-software | 36,31,30 | Mica |
+| wpf | 34,31,31 | Mica |
+| femtovg-wgpu | 255,255,255 | 不透明白底，没有 Mica |
+| skia（D3D12） | 0,0,0 | 透明部分画成黑色 |
+| skia-opengl | 0,0,0 | 同上 |
+| vello | 255,255,255 | 不透明白底 |
+
+在 Slint 1.18.1 里，所有经 wgpu 的渲染器以及 skia-opengl 都画不出透明窗口，与 Mica/亚克力分层不兼容；要用它们，窗口只能改回纯色底。
+
+原因在 Slint 对 wgpu 的接入，不在 wgpu 或 Windows：wgpu 默认用 HWND 交换链（`Dx12SwapchainKind::DxgiFromHwnd`，文档注明不支持透明），透明需要改用 DirectComposition（`DxgiFromVisual`，wgpu 30 已支持）。Slint 1.18.1 没有选它；就算用环境变量 `WGPU_DX12_PRESENTATION_SYSTEM=Visual` 也无效，因为 Slint 构建 wgpu 时没开 `std` 特性，读不到环境变量；而且预乘 alpha 模式是在交换链建好之后才设的，DX12 下改不了。上游：[slint-ui/slint#13572](https://github.com/slint-ui/slint/issues/13572)（Skia wgpu 黑底，含上述分析，open）、[#4120](https://github.com/slint-ui/slint/issues/4120)（Skia 透明黑底，open）、修复 PR [#13235](https://github.com/slint-ui/slint/pull/13235)（改用 `DxgiFromVisual`，覆盖 femtovg-wgpu 与 Skia，open）。skia-opengl 的黑底原因未查明：#4120 中维护者称 OpenGL 路径透明可用，另有用户报告 AMD 上不行，本机 NVIDIA 上同样黑底，而同机的 femtovg（同为 OpenGL）正常。
+
+### 11.4 首帧与内存
+
+来源：`results/render-animated.jsonl`，主机热启动 10 次（预热 2 次）。内存在首帧 2 s 后取；启动 CPU 包含这 2 s 里的入场动画。
+
+| 方案 | T_show | T_frame | 工作集 MiB | 私有 MiB | 启动 CPU ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| software | 137 / 148 | 195 / 208 | 27.8 / 27.9 | 8.4 / 8.5 | 344 / 391 |
+| femtovg | 311 / 329 | 372 / 389 | 77.9 / 77.9 | 87.0 / 88.1 | 430 / 500 |
+| femtovg-wgpu | 1026 / 1043 | 1094 / 1128 | 137.3 / 137.4 | 174.1 / 174.6 | 969 / 1062 |
+| skia | 639 / 663 | 689 / 716 | 223.5 / 223.7 | 262.1 / 262.8 | 539 / 625 |
+| skia-opengl | 637 / 643 | 687 / 703 | 223.5 / 223.6 | 262.0 / 263.0 | 625 / 672 |
+| skia-software | 218 / 220 | 273 / 302 | 105.2 / 105.2 | 47.9 / 48.0 | 391 / 422 |
+| vello | 1028 / 1073 | 1079 / 1125 | 144.5 / 144.9 | 440.1 / 441.2 | 992 / 1047 |
+| wpf（框架依赖） | 493 / 504 | 609 / 644 | 115.8 / 116.0 | 123.8 / 127.4 | 820 / 906 |
+
+- 经 wgpu 的三个方案首帧都在 0.7–1.1 s，与 §3.1 的 Iced 默认（wgpu，871 ms）同一量级，主要花在窗口显示之前（选择适配器、加载驱动）。
+- 主机上的私有内存大部分来自 NVIDIA 驱动；§4 的经验是 Sandbox 中会小很多。
+
+### 11.5 动画开销
+
+来源：同上，首帧 2 s 后再测 10 s；静态一列为 `--static`（logo 不动）5 次。CPU 为单核百分比。
+
+| 方案 | CPU 动画 | CPU 静态 | GPU 3D 动画 | 独占显存 MiB | 共享显存 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| software | 2.1 / 3.4（见下） | 0.0 | — | — | — |
+| femtovg | 9.9 / 11.9 | 0.0 | 0.5 / 0.9 | 34.9 | 23.8 |
+| femtovg-wgpu | 16.5 / 19.2 | 0.2 | 1.3 / 1.5 | 75.4 | 42.4 |
+| skia | 15.2 / 17.3 | 0.3 | 0.6 / 0.6 | 108.9 | 65.9 |
+| skia-opengl | 14.2 / 16.2 | 0.0 | 0.6 / 0.6 | 108.9 | 65.9 |
+| skia-software | 13.2 / 15.6 | 0.0 | — | — | — |
+| vello | 19.7 / 22.8 | 0.2 | 6.3 / 7.2 | 321.0 | 42.4 |
+| wpf | 14.6 / 18.3 | 0.0 | 1.0 / 1.1 | 24.6 | 4.0 |
+| wpf-160 | 13.9 / 16.4 | — | 1.1 / 1.1 | 24.6 | 4.0 |
+
+- **software 的数字不可比**：它忽略旋转和缩放，摇摆期间画面基本不变。安装器里用宽高模拟缩放、SVG 每帧重新光栅化的实现，12 s 内 CPU 为 2.86 s（约 24%，见 `docs/testing.md` Card O）。
+- 动画停下后所有方案都回到 0 附近，开销只发生在动画期间。
+- GPU 渲染器的 CPU 并不低：Slint 每帧仍在 CPU 上遍历、提交整棵元素树，按 160 Hz 出帧。60 Hz 显示器上按帧数比例估算会低得多，但本轮没有在 60 Hz 下实测。
+
+### 11.6 干净系统（Windows Sandbox）
+
+**未测**：Windows Sandbox 同一时间只能运行一个实例（`wsb start` 返回 `CO_E_APPSINGLEUSE`），测量时另一个 Sandbox 正在使用。驱动脚本 `sandbox/run_render_sandbox.py` 已就绪（vGPU 开/关、首次启动、热启动与动画 CPU；只停止自己启动的实例）。§3.2 中 Iced 的 wgpu 路径在 vGPU 下让 Sandbox 虚拟机崩溃，经 wgpu 的渲染器在这一项得到结果之前不能视为可用；femtovg 在没有 OpenGL 驱动的系统上也可能无法创建上下文，同样待测。
+
+### 11.7 局限
+
+- 只有一台主机、一种显示器刷新率（160 Hz）；没有 60 Hz、核显或 Windows 10 的数据。
+- Slint 没有元素模糊，所有 Slint 方案的入场都少了模糊；WPF 包含模糊。
+- 点击抖动只做了功能实现，没有单独测量开销。
+- 各方案的界面细节不完全一致（WPF 的字体和控件样式来自 Fluent 主题）。

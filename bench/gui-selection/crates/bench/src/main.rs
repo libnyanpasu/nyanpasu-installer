@@ -6,14 +6,15 @@
 //! ```text
 //! purge
 //! gen-payload --out P [--files N] [--mib M] [--app fake-app.exe]
-//! start    --candidate L=EXE... [--arg A]... [--runs N] [--warmup K] [--settle-ms MS] [--probe content|screen]
-//!          [--cold [--purge-cmd C]... [--gsudo-cache]]
+//! start    --candidate L=EXE... [--arg A]... [--candidate-arg L=A]... [--runs N] [--warmup K] [--settle-ms MS] [--probe content|screen]
+//!          [--cold [--purge-cmd C]... [--gsudo-cache]] [--measure-ms MS]
 //! runas    --candidate L=EXE... [--arg A]...
 //! uia      --candidate L=EXE...
 //! progress --candidate L=EXE... --payload P --work DIR [--runs N] [--rate-mib R]
 //! handoff  --candidate L=EXE... --payload P --fake-app EXE --work DIR [--runs N] [--shutdown-ms MS]
 //! ```
 
+mod gpu;
 mod observe;
 mod process;
 mod purge;
@@ -117,6 +118,16 @@ impl Opts {
             })
             .collect()
     }
+    /// Arguments for one candidate only, after the shared `--arg`s.
+    fn candidate_args(&self, label: &str) -> Vec<String> {
+        self.all("candidate-arg")
+            .into_iter()
+            .filter_map(|c| {
+                let (l, arg) = c.split_once('=').expect("--candidate-arg LABEL=ARG");
+                (l == label).then(|| arg.to_owned())
+            })
+            .collect()
+    }
 }
 
 /// Candidates start with their own directory as the working directory, so every path handed to
@@ -213,6 +224,7 @@ fn cmd_start(opts: &Opts) {
     let mut out = Output::open(opts.get("out").expect("--out"));
     let (runs, warmup) = (opts.num("runs", 20), opts.num("warmup", 2));
     let settle_ms = opts.num("settle-ms", 2000);
+    let measure_ms = opts.num("measure-ms", 0);
     let timeout_ms = opts.num("timeout-ms", 30000);
     let cold = opts.flag("cold");
     let tag = opts.get("tag").unwrap_or("start");
@@ -230,6 +242,7 @@ fn cmd_start(opts: &Opts) {
             if cold {
                 purge_caches(opts);
             }
+            let args = [args.clone(), opts.candidate_args(label)].concat();
             let l = launch(exe, &args, timeout_ms, opts.probe());
             let early_exit = l.child.exit_code();
             if l.t_frame_ms.is_some() {
@@ -237,6 +250,17 @@ fn cmd_start(opts: &Opts) {
             }
             let memory = process::memory(l.child.process);
             let cpu = process::cpu_ms(l.child.process);
+            // After settling: CPU and GPU spent over a further window, e.g. while animating.
+            let measured = (measure_ms > 0 && l.t_frame_ms.is_some()).then(|| {
+                let sampler = gpu::Sampler::start(l.child.pid);
+                settle(measure_ms, &l.child);
+                json!({
+                    "window_ms": measure_ms,
+                    "cpu_ms": process::cpu_ms(l.child.process) - cpu,
+                    "gpu": sampler.map(gpu::Sampler::finish),
+                    "memory": process::memory(l.child.process),
+                })
+            });
             let end = l.child.close(l.hwnd, 3000);
             if run < warmup {
                 continue;
@@ -245,7 +269,7 @@ fn cmd_start(opts: &Opts) {
                 "tag": tag, "label": label, "run": run - warmup, "cold": cold,
                 "probe": opts.get("probe").unwrap_or("content"),
                 "t_show_ms": l.t_show_ms, "t_frame_ms": l.t_frame_ms,
-                "memory": memory, "cpu_ms": cpu, "end": end,
+                "memory": memory, "cpu_ms": cpu, "measured": measured, "end": end,
                 "early_exit_code": early_exit.map(|c| format!("{c:#010x}")),
             }));
         }
