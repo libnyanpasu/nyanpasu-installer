@@ -6,6 +6,7 @@ import { Page } from "../types.slint";
 import { Texts } from "../texts.slint";
 import { ViewState, ViewCallbacks } from "../state.slint";
 import { Badge } from "../widgets/icons.slint";
+import { AnimatedLogo } from "../widgets/animated-logo.slint";
 import { Details, LogView } from "../widgets/details.slint";
 
 export component ResultPage inherits Rectangle {
@@ -15,7 +16,8 @@ export component ResultPage inherits Rectangle {
         alignment: center;
         HorizontalLayout {
             alignment: center;
-            Badge {
+            if !ViewState.uninstalling: AnimatedLogo { }
+            if ViewState.uninstalling: Badge {
                 success-color: Brand.success;
                 danger: Brand.danger;
                 success: true;

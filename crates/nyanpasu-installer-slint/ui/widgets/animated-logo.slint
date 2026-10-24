@@ -1,0 +1,40 @@
+// The app's About logo (animated-logo.tsx): it lands from twice its size, then
+// sways with the same curves and 2.4 s period. The software renderer can
+// neither blur nor rotate, so it fades in instead of unblurring and the sway
+// only breathes in scale. It redraws the window every frame (a tenth of a core
+// even without the vector logo), so the sway settles after two periods instead
+// of running endlessly.
+export component AnimatedLogo inherits Rectangle {
+    in property <length> size: 128px;
+    // 2 → 1 on entrance; the logo fades in along with it.
+    property <float> entrance: 2;
+    property <float> sway: 1;
+    property <int> beat;
+    width: root.size;
+    height: root.size;
+    animate entrance { duration: 1s; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate sway { duration: 600ms; easing: cubic-bezier(0.45, 0.05, 0.55, 0.95); }
+    init => { root.entrance = 1; }
+    accessible-role: image;
+    Image {
+        source: @image-url("../logo.svg");
+        image-fit: contain;
+        width: root.size * root.entrance * root.sway;
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        opacity: 2 - root.entrance;
+    }
+    // Each beat aims the next quarter of the sway: up, rest, down, rest. The
+    // first lands after the entrance; the ninth comes to rest for good.
+    Timer {
+        interval: 600ms;
+        running: root.beat < 9;
+        triggered => {
+            root.beat += 1;
+            if root.beat >= 2 {
+                root.sway = mod(root.beat, 4) == 2 ? 1.02 : mod(root.beat, 4) == 0 ? 0.98 : 1;
+            }
+        }
+    }
+}

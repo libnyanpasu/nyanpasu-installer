@@ -216,6 +216,8 @@ pub trait Plugin {
 
 **详细信息**：进度页、完成页与失败页展开后显示同一个“详细信息”区：标题行右侧是两个 WinUI 次要按钮（无底色，悬停时 `SubtleFillColorSecondary`），“打开日志所在位置”用 `SHOpenFolderAndSelectItems` 在资源管理器中选中日志文件，“复制”复制失败标题、错误、日志路径与日志全文，成功后两秒内显示“已复制”。复制只在展开后出现，底部按钮栏只保留展开开关和主要操作；日志路径不再直接显示。日志放在卡片上（`CardBackgroundFillColorDefault`、`CardStrokeColorDefault`、4px 圆角），不用 std `TextEdit`：后者的输入框底色不透明，盖在 Mica 内容层上很突兀。复制按钮常显而非悬停才出现，键盘和触屏用户也能找到。
 
+**完成动画**：安装完成页用应用 About 页的 logo 动画（`animated-logo.tsx`）代替对勾：从两倍大小落下（1 s，`cubic-bezier(0.2, 0.8, 0.2, 1)`），之后按 2.4 s 周期摇摆（每段 `cubic-bezier(0.45, 0.05, 0.55, 0.95)`）。软件渲染器不支持模糊和旋转（Slint 1.18.1 的 `rotate`/`scale` 仍是 TODO），所以入场改为淡入，摇摆只保留缩放。软件渲染每帧重绘：只画一个动画矩形就占约单核 10%，SVG 每帧还要重新光栅化，持续摇摆约占 24%。因此摇摆两个周期后停下，整段约 6 s，release 实测 12 s 内共 1.4 s CPU，停下后不再增加。卸载完成页仍显示对勾。
+
 ### 6.2 系统集成
 
 | NSIS 行为                                                                                                                                                                                                                                                      | 新安装器                                                          |

@@ -487,3 +487,13 @@ Previews in all six locales and both schemes keep their size, and the longest la
 (ja, ru) fit on the title row. The progress page's details fill the content layer.
 Not run: clicking either button in a real window (the clipboard and Explorer are not
 reachable from the headless render test).
+
+## Card O — The finish animation
+
+The finished-install previews show the logo at rest after the entrance. On the host
+(build 26300, release test binary, a temporary ignored probe that showed the
+finished page in a real window for 12 s and was not committed), process CPU time
+was 2.86 s with an endless sway, 1.73 s with a PNG in place of the SVG, 1.20 s with
+only a plain rectangle animating, and 0.12 s for the static uninstall page. With
+the sway settling after two periods: 1.41 s over 12 s and 1.48 s over 24 s, so
+nothing redraws once it rests.
