@@ -1,3 +1,4 @@
+import { Palette } from "std-widgets.slint";
 import { Page, Existing, Step } from "types.slint";
 
 // Snapshot properties and local, editable UI state.
@@ -63,6 +64,11 @@ export global ViewState {
     in property <string> license-text;
     // Resolved by the host: Slint falls back to sans-serif for a missing family.
     in property <string> monospace-font;
+    // Set by the host when Windows draws Mica behind the window; the window
+    // and footer surfaces then let it show through.
+    in property <bool> backdrop;
+    out property <brush> window-background: backdrop ? transparent : Palette.background;
+    out property <brush> layer-background: backdrop ? Palette.alternate-background.with-alpha(0.5) : Palette.alternate-background;
 
     // Compact update window
     in property <string> from-version;

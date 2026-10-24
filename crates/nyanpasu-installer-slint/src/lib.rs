@@ -96,7 +96,8 @@ pub fn run(
     }
     // Centres the window once the event loop starts, before winit creates it.
     let opening = Rc::new(Cell::new(None::<Box<dyn FnOnce(&ActiveEventLoop)>>));
-    platform::select_backend({
+    let backdrop = platform::backdrop_supported();
+    platform::select_backend(backdrop, {
         let opening = opening.clone();
         move |event_loop| {
             if let Some(centre) = opening.take() {
@@ -121,9 +122,13 @@ pub fn run(
             slint::LogicalSize::new(w.get_opening_width(), w.get_opening_height()),
         ),
     }));
-    if let View::Installer(w) = &view {
-        w.global::<ui::ViewState>()
-            .set_monospace_font(font::monospace_font().into());
+    match &view {
+        View::Installer(w) => {
+            let state = w.global::<ui::ViewState>();
+            state.set_monospace_font(font::monospace_font().into());
+            state.set_backdrop(backdrop);
+        }
+        View::Update(w) => w.global::<ui::ViewState>().set_backdrop(backdrop),
     }
     render(&view, &initial);
     let weak = match &view {

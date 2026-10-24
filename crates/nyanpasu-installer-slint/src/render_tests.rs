@@ -615,6 +615,56 @@ fn snapshots_render_in_every_locale_and_scheme() {
             }
         }
     }
+    // With Mica, the window lets the backdrop through and footers stay a translucent layer.
+    // Rendered last so the cases above keep their animation ticks.
+    for dark in [false, true] {
+        for (name, source) in cases.iter().filter(|(name, _)| {
+            ["welcome", "progress-log", "passiveprogress"].contains(&name.as_str())
+        }) {
+            let s = source.clone();
+            let scheme = if dark {
+                ColorScheme::Dark
+            } else {
+                ColorScheme::Light
+            };
+            let (view, size) = if s.screen == Screen::PassiveProgress {
+                let w = UpdateWindow::new().unwrap();
+                w.global::<Palette>().set_color_scheme(scheme);
+                w.global::<crate::ui::ViewState>().set_backdrop(true);
+                (View::Update(w), (440, 150))
+            } else {
+                let w = InstallerWindow::new().unwrap();
+                w.global::<Palette>().set_color_scheme(scheme);
+                let state = w.global::<crate::ui::ViewState>();
+                state.set_show_log(name.ends_with("-log"));
+                state.set_monospace_font(crate::font::monospace_font().into());
+                state.set_backdrop(true);
+                (View::Installer(w), (640, 480))
+            };
+            slint::select_bundled_translation(Language::English.locale()).unwrap();
+            render(&view, &s);
+            view.window()
+                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+            view.window().set_size(PhysicalSize::new(size.0, size.1));
+            save(
+                preview.as_deref(),
+                &format!("backdrop-{}-{name}", if dark { "dark" } else { "light" }),
+                view.window(),
+                &clock,
+                size,
+            );
+            let pixels = view.window().take_snapshot().unwrap();
+            let alpha = |x: u32, y: u32| pixels.as_slice()[(y * pixels.width() + x) as usize].a;
+            assert_eq!(alpha(2, size.1 / 2), 0, "window lets Mica through: {name}");
+            if s.screen != Screen::PassiveProgress {
+                let footer = alpha(2, size.1 - 2);
+                assert!(
+                    0 < footer && footer < 255,
+                    "footer is a translucent layer: {name}"
+                );
+            }
+        }
+    }
     // An older update cannot undo a newer screen, even beyond f32's integer precision.
     let w = InstallerWindow::new().unwrap();
     let mut s = sample();

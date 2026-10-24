@@ -434,3 +434,21 @@ observation, no `Progress` or `Downloading` chunk lines on disk, and exactly one
 repeat update (runtime present, skipped) and the rc.1 → rc.2 update. On disk,
 `StepStarted { CopyFiles }` precedes the first `FileStarted` (rerun in
 `target/e2e-sandbox/card-j/run2-kill`).
+
+## Card K — Mica backdrop
+
+The render test adds six `backdrop-*` previews (welcome, progress with log, compact
+update window; light and dark) and asserts the window is transparent (alpha 0) where
+Mica shows through and the footer is a translucent layer. All 456 previews without
+the backdrop are byte-identical to card J.
+
+Sandbox (build 26100, real rc.2 setup from `target/e2e-sandbox/card-k/input`, guest
+screenshots of the composited screen, `target/e2e-sandbox/card-k/vgpu-{on,off}/`):
+
+| Session | Default | Transparency effects off |
+| --- | --- | --- |
+| vGPU on | Mica, tinted by the wallpaper | Solid system colour |
+| vGPU off | Solid system colour | Solid system colour |
+
+In no case does the window show the windows behind it. High contrast and builds
+before 22621 keep the opaque background; neither was run here.

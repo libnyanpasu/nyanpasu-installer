@@ -105,7 +105,7 @@ export component ResultPage inherits Rectangle {
 }
 
 export component FailedFooter inherits Footer {
-    alternate-background: Palette.alternate-background;
+    alternate-background: ViewState.layer-background;
     border: Palette.border;
     VerticalLayout {
         alignment: center;
@@ -130,7 +130,7 @@ export component FailedFooter inherits Footer {
 }
 
 export component FinishedFooter inherits Footer {
-    alternate-background: Palette.alternate-background;
+    alternate-background: ViewState.layer-background;
     border: Palette.border;
     VerticalLayout {
         alignment: center;
