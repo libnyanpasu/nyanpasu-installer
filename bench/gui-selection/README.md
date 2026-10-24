@@ -52,8 +52,9 @@ Raw results are JSON lines under `results/`; every record carries `host_elevated
 ### Renderer benchmark (report §11)
 
 ```sh
-./build-render.sh                                 # software, femtovg, femtovg-wgpu, skia, vello
-./build-skia-static.sh                            # Skia from source with the static CRT; needs LLVM
+python ../../vendor/slint/vendor.py               # the patched Slint crates this workspace uses
+./build-render.sh                                 # every renderer, and software,comp (§11.10)
+./build-skia-static.sh                            # Skia alone; build-render.sh sets up the same
 (cd poc-wpf && dotnet publish -c Release -r win-x64 --self-contained false -o ../target/stage/poc-wpf)
 (cd poc-wpf && dotnet publish -c Release -r win-x64 --self-contained true -o ../target/stage/poc-wpf-sc)
 ./run-render.sh                                   # host: first frame, memory, 10 s animated and static
@@ -61,4 +62,15 @@ python sandbox/run_render_sandbox.py --reps 2     # clean system, vGPU on; then 
 python summarize-render.py
 ```
 
-Windows Sandbox runs one instance at a time; close any other Sandbox first.
+The baseline (report §11.3–§11.6) was built against the unpatched crates: drop the
+`[patch.crates-io]` section of `Cargo.toml` to reproduce it. With the patches (§11.7):
+
+```sh
+STAGE=target/stage-patched ./build-render.sh
+./run-render-patched.sh
+python sandbox/run_render_sandbox.py --patched --reps 2   # then --patched --reps 1 --vgpu Disable
+python thread_cpu.py target/stage-patched/poc-render-skia.exe --renderer skia-software   # §11.8
+```
+
+Windows Sandbox runs one instance at a time, and closing its window leaves the VM running:
+stop other Sandboxes with `wsb stop` first.

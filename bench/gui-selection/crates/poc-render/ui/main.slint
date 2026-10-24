@@ -6,6 +6,12 @@ import { AnimatedLogo } from "animated-logo.slint";
 export component RenderWindow inherits Window {
     in property <bool> mica;
     in property <bool> animated: true;
+    // The logo is composed by DWM over this window (src/comp.rs); keep its slot and click target.
+    in property <bool> composition;
+    out property <length> logo-x: logo-box.absolute-position.x;
+    out property <length> logo-y: logo-box.absolute-position.y;
+    out property <length> logo-size: logo-box.width;
+    callback logo-clicked();
     title: "poc-render";
     preferred-width: 640px;
     preferred-height: 480px;
@@ -35,7 +41,14 @@ export component RenderWindow inherits Window {
                 alignment: center;
                 HorizontalLayout {
                     alignment: center;
-                    AnimatedLogo { animated: root.animated; }
+                    logo-box := Rectangle {
+                        width: 128px;
+                        height: 128px;
+                        if !root.composition: AnimatedLogo { animated: root.animated; }
+                        if root.composition: TouchArea {
+                            clicked => { root.logo-clicked(); }
+                        }
+                    }
                 }
                 Text {
                     text: "Clash Nyanpasu 2.0.0 已安装完成";

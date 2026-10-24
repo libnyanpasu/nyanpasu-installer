@@ -11,11 +11,37 @@ software = ['i-slint-backend-winit/renderer-software']
 femtovg = ['i-slint-backend-winit/renderer-femtovg']
 femtovg-wgpu = ['i-slint-backend-winit/renderer-femtovg-wgpu']
 skia = ['i-slint-backend-winit/renderer-skia']
+# Skia preferring OpenGL; the `skia` build can't select `skia-opengl` without it.
+skia-opengl = ['i-slint-backend-winit/renderer-skia-opengl']
 vello = ['i-slint-backend-winit/renderer-vello']
+# The logo on Windows.UI.Composition (src/comp.rs), over any renderer.
+comp = ['dep:windows', 'dep:windows-core', 'dep:windows-numerics', 'dep:windows-collections', 'dep:resvg']
 
 [dependencies]
 slint = { workspace = true, features = ['std', 'compat-1-2', 'accessibility'] }
 i-slint-backend-winit = { version = '=1.18.1', default-features = false, features = ['accessibility'] }
+resvg = { version = '=0.48.1', default-features = false, optional = true }
+windows = { workspace = true, optional = true, features = [
+  'Foundation',
+  'Foundation_Numerics',
+  'Graphics_DirectX',
+  'Graphics_Effects',
+  'System',
+  'UI_Composition',
+  'UI_Composition_Desktop',
+  'Win32_Graphics_Direct2D',
+  'Win32_Graphics_Direct2D_Common',
+  'Win32_Graphics_Direct3D',
+  'Win32_Graphics_Direct3D11',
+  'Win32_Graphics_Dxgi',
+  'Win32_Graphics_Dxgi_Common',
+  'Win32_System_WinRT',
+  'Win32_System_WinRT_Composition',
+  'Win32_System_WinRT_Graphics_Direct2D',
+] }
+windows-core = { version = '0.62.2', optional = true }
+windows-collections = { version = '0.3.2', optional = true }
+windows-numerics = { version = '0.3.1', optional = true }
 
 [build-dependencies]
 slint-build = { version = '=1.18.1', default-features = false, features = ['compat-1-18'] }

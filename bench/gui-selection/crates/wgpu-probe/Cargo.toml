@@ -1,0 +1,15 @@
+[package]
+name = 'wgpu-probe'
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wgpu = { version = '30', default-features = false, features = ['std', 'dx12', 'wgsl'] }
+pollster = '0.4'
+raw-window-handle = '0.6'
+windows = { workspace = true, features = [
+  'Win32_Graphics_Gdi',
+  'Win32_System_LibraryLoader',
+  'Win32_UI_WindowsAndMessaging',
+] }

@@ -220,12 +220,13 @@
 | wpf | 34,31,31 | Mica |
 | femtovg-wgpu | 255,255,255 | 不透明白底，没有 Mica |
 | skia（D3D12） | 0,0,0 | 透明部分画成黑色 |
-| skia-opengl | 0,0,0 | 同上 |
 | vello | 255,255,255 | 不透明白底 |
 
-在 Slint 1.18.1 里，所有经 wgpu 的渲染器以及 skia-opengl 都画不出透明窗口，与 Mica/亚克力分层不兼容；要用它们，窗口只能改回纯色底。
+在 Slint 1.18.1 里，所有经 wgpu 的渲染器都画不出透明窗口，与 Mica/亚克力分层不兼容；要用它们，窗口只能改回纯色底。§11.7 的补丁解决了这一点。
 
-原因在 Slint 对 wgpu 的接入，不在 wgpu 或 Windows：wgpu 默认用 HWND 交换链（`Dx12SwapchainKind::DxgiFromHwnd`，文档注明不支持透明），透明需要改用 DirectComposition（`DxgiFromVisual`，wgpu 30 已支持）。Slint 1.18.1 没有选它；就算用环境变量 `WGPU_DX12_PRESENTATION_SYSTEM=Visual` 也无效，因为 Slint 构建 wgpu 时没开 `std` 特性，读不到环境变量；而且预乘 alpha 模式是在交换链建好之后才设的，DX12 下改不了。上游：[slint-ui/slint#13572](https://github.com/slint-ui/slint/issues/13572)（Skia wgpu 黑底，含上述分析，open）、[#4120](https://github.com/slint-ui/slint/issues/4120)（Skia 透明黑底，open）、修复 PR [#13235](https://github.com/slint-ui/slint/pull/13235)（改用 `DxgiFromVisual`，覆盖 femtovg-wgpu 与 Skia，open）。skia-opengl 的黑底原因未查明：#4120 中维护者称 OpenGL 路径透明可用，另有用户报告 AMD 上不行，本机 NVIDIA 上同样黑底，而同机的 femtovg（同为 OpenGL）正常。
+**更正（skia-opengl）**：这一版表格曾有一行 skia-opengl（黑底），§11.4、§11.5 也有它的数字，但那个 exe 只开了 `renderer-skia`，没有编进 OpenGL 支持；`--renderer skia-opengl` 不被识别，Slint 打印 `unrecognized renderer skia-opengl, falling back to Skia` 后回落到默认的 D3D12。所以那一行测的是 D3D12（内存、显存与 skia 完全一样就是这个原因），黑底也是 D3D12 的黑底。单独开 `renderer-skia-opengl` 编译后（PoC 新增 `skia-opengl` feature），skia-opengl 走 WGL，选到的像素格式与 femtovg 相同（8 位 alpha），页脚为 36,31,30，**Mica 正常**。
+
+wgpu 渲染器的原因在 Slint 对 wgpu 的接入，不在 wgpu 或 Windows：wgpu 默认用 HWND 交换链（`Dx12SwapchainKind::DxgiFromHwnd`，文档注明不支持透明），透明需要改用 DirectComposition（`DxgiFromVisual`，wgpu 30 已支持）。Slint 1.18.1 没有选它；就算用环境变量 `WGPU_DX12_PRESENTATION_SYSTEM=Visual` 也无效，因为 Slint 构建 wgpu 时没开 `std` 特性，读不到环境变量；而且预乘 alpha 模式是在交换链建好之后才设的，DX12 下改不了。上游：[slint-ui/slint#13572](https://github.com/slint-ui/slint/issues/13572)（Skia wgpu 黑底，含上述分析，open）、[#4120](https://github.com/slint-ui/slint/issues/4120)（Skia 透明黑底，open）、修复 PR [#13235](https://github.com/slint-ui/slint/pull/13235)（改用 `DxgiFromVisual`，覆盖 femtovg-wgpu 与 Skia，open）。另一处：winit 后端的 `set_transparent` 只在 macOS 上调用，Windows 上 Skia 的 wgpu 交换链始终是 `Opaque`。
 
 ### 11.4 首帧与内存
 
@@ -237,13 +238,13 @@
 | femtovg | 311 / 329 | 372 / 389 | 77.9 / 77.9 | 87.0 / 88.1 | 430 / 500 |
 | femtovg-wgpu | 1026 / 1043 | 1094 / 1128 | 137.3 / 137.4 | 174.1 / 174.6 | 969 / 1062 |
 | skia | 639 / 663 | 689 / 716 | 223.5 / 223.7 | 262.1 / 262.8 | 539 / 625 |
-| skia-opengl | 637 / 643 | 687 / 703 | 223.5 / 223.6 | 262.0 / 263.0 | 625 / 672 |
+| ~~skia-opengl~~（实为 D3D12，见 §11.3 更正） | 637 / 643 | 687 / 703 | 223.5 / 223.6 | 262.0 / 263.0 | 625 / 672 |
 | skia-software | 218 / 220 | 273 / 302 | 105.2 / 105.2 | 47.9 / 48.0 | 391 / 422 |
 | vello | 1028 / 1073 | 1079 / 1125 | 144.5 / 144.9 | 440.1 / 441.2 | 992 / 1047 |
 | wpf（框架依赖） | 493 / 504 | 609 / 644 | 115.8 / 116.0 | 123.8 / 127.4 | 820 / 906 |
 
 - 经 wgpu 的三个方案首帧都在 0.7–1.1 s，与 §3.1 的 Iced 默认（wgpu，871 ms）同一量级，主要花在窗口显示之前（选择适配器、加载驱动）。
-- 主机上的私有内存大部分来自 NVIDIA 驱动；§4 的经验是 Sandbox 中会小很多。
+- 内存的来源见 §11.9。
 
 ### 11.5 动画开销
 
@@ -255,7 +256,7 @@
 | femtovg | 9.9 / 11.9 | 0.0 | 0.5 / 0.9 | 34.9 | 23.8 |
 | femtovg-wgpu | 16.5 / 19.2 | 0.2 | 1.3 / 1.5 | 75.4 | 42.4 |
 | skia | 15.2 / 17.3 | 0.3 | 0.6 / 0.6 | 108.9 | 65.9 |
-| skia-opengl | 14.2 / 16.2 | 0.0 | 0.6 / 0.6 | 108.9 | 65.9 |
+| ~~skia-opengl~~（实为 D3D12） | 14.2 / 16.2 | 0.0 | 0.6 / 0.6 | 108.9 | 65.9 |
 | skia-software | 13.2 / 15.6 | 0.0 | — | — | — |
 | vello | 19.7 / 22.8 | 0.2 | 6.3 / 7.2 | 321.0 | 42.4 |
 | wpf | 14.6 / 18.3 | 0.0 | 1.0 / 1.1 | 24.6 | 4.0 |
@@ -263,15 +264,117 @@
 
 - **software 的数字不可比**：它忽略旋转和缩放，摇摆期间画面基本不变。安装器里用宽高模拟缩放、SVG 每帧重新光栅化的实现，12 s 内 CPU 为 2.86 s（约 24%，见 `docs/testing.md` Card O）。
 - 动画停下后所有方案都回到 0 附近，开销只发生在动画期间。
-- GPU 渲染器的 CPU 并不低：Slint 每帧仍在 CPU 上遍历、提交整棵元素树，按 160 Hz 出帧。60 Hz 显示器上按帧数比例估算会低得多，但本轮没有在 60 Hz 下实测。
+- GPU 渲染器的 CPU 并不低，skia-software 这个 CPU 光栅化器反而与它们相当，原因拆解见 §11.8。
 
 ### 11.6 干净系统（Windows Sandbox）
 
-**未测**：Windows Sandbox 同一时间只能运行一个实例（`wsb start` 返回 `CO_E_APPSINGLEUSE`），测量时另一个 Sandbox 正在使用。驱动脚本 `sandbox/run_render_sandbox.py` 已就绪（vGPU 开/关、首次启动、热启动与动画 CPU；只停止自己启动的实例）。§3.2 中 Iced 的 wgpu 路径在 vGPU 下让 Sandbox 虚拟机崩溃，经 wgpu 的渲染器在这一项得到结果之前不能视为可用；femtovg 在没有 OpenGL 驱动的系统上也可能无法创建上下文，同样待测。
+来源：`results/sandbox-render/`（未打补丁）与 `results/sandbox-render-patched/`（§11.7 的补丁，含 0004），`sandbox/run_render_sandbox.py`。每次全新的 Sandbox 跑一个方案：首次启动 1 次，再热启动 3 次并测 5 s 动画；vGPU 开 2 轮、关 1 轮。Sandbox 的显示器为 100% 缩放、60 Hz，CPU 不能与主机直接比。表中为打补丁后的结果，首帧为首次启动的中位数：
 
-### 11.7 局限
+| 方案 | vGPU 开：首次 / 热 T_frame | 私有 MiB | CPU 动画 % | vGPU 关 |
+| --- | ---: | ---: | ---: | --- |
+| software | 469 / 103 | 8.1 | 0.3（无变换） | 216 / 98 ms |
+| femtovg | 1400 / 674 | 64.9 | 1.4 | **起不来**（没有 OpenGL） |
+| femtovg-wgpu | 1719 / 1061 | 130.8 | 2.3 | **起不来**（没有 GPU 适配器） |
+| skia（D3D12） | 1270 / 704 | 197.8 | 1.2 | 落到 WARP：405 / 158 ms，CPU 11.2%，168 MiB |
+| skia-opengl | 1456 / 643 | 96.3 | 30.6 | **起不来**（没有 OpenGL） |
+| skia-software | 578 / 130 | 46.9 | 3.1 | 347 / 110 ms，6.2% |
+| vello | 3529 / 2570 | 154.2 | 3.1 | **起不来** |
+| comp | 310 / 127 | 13.9 | 0.3 | 231 / 107 ms，13.8 MiB |
+| wpf（自包含，未打补丁一轮） | 1940 / 1012 | 39.0 | 8.9 | 612 / 313 ms |
+
+- **未打补丁时，开 vGPU 的 Sandbox 里所有经 wgpu 的方案（femtovg-wgpu、skia、vello）都在约 12 s 内让整个虚拟机退出**（`0x80370106`），与 §3.2 的 Iced 一样。补丁 0001 之后仍然如此。用两个探针二分：`crates/d3d12-probe` 直接建 D3D12 设备、HWND 交换链并 Present，虚拟机安然无恙；`crates/wgpu-probe` 走 wgpu，死在“枚举适配器”；再看 d3d12-probe 逐个适配器建设备的日志：这台 Sandbox 里 DXGI 列出 3 个 “NVIDIA GeForce RTX 4090” 和 1 个 Microsoft Basic Render Driver（WARP），**在 WARP 上建 D3D12 设备时虚拟机退出**，单独只建这一个也能复现（`sandbox/d3d12_probe.py d3d12-probe warp`）。D3D11 的 WARP 不受影响（comp 用的就是它）。wgpu 枚举时会在每个适配器上建一次设备，所以必然撞上；Iced 当时的崩溃应当也是这个原因（未单独复验）。这是 Windows Sandbox GPU 半虚拟化与 D3D12 WARP 的问题，只在这台主机上验证过。补丁 0004 让 wgpu-hal 在有 GPU 时不再枚举 WARP，之后 wgpu 方案都能在开 vGPU 的 Sandbox 里运行。
+- **单渲染器的构建没有退路**：vGPU 关时没有 OpenGL、也没有 GPU 适配器，femtovg、skia-opengl、femtovg-wgpu、vello 直接退出（Slint 只在编进了多个渲染器时才回落）。skia 的 D3D12 会落到 WARP，能显示但 CPU 高。
+- **首帧**：开 vGPU 时 GPU 方案的首次启动都在 1.3–3.5 s，热启动也要 0.6–2.6 s，比主机慢得多；软件渲染与 comp 在 0.2–0.5 s。skia-opengl 在 GPU-PV 下动画 CPU 高达 30%。
+
+### 11.7 打补丁后的 Slint
+
+`vendor/slint/` 以补丁形式接入 Slint：`vendor.py` 按 `Cargo.lock` 的校验和取 1.18.1 的 crate、解包、按序应用 `patches/*.patch`，工作区用 `[patch.crates-io]` 指过去（说明见 `vendor/slint/README.md`）。补丁：
+
+| 补丁 | 内容 |
+| --- | --- |
+| 0001 | DX12 透明窗口：wgpu 改用 DirectComposition 交换链（`DxgiFromVisual`），交换链一开始就建成预乘 alpha，`WM_ERASEBKGND` 时把底下的重定向位图清成透明，Windows 上不再枚举 Vulkan。即上游 PR #13235 的移植。 |
+| 0002 | vello 存的是非预乘颜色，而 DirectComposition 只按预乘合成：拷到交换链时乘上 alpha，否则半透明的内容层发亮（实测 84,78,75 → 44,38,35）。上游未报告。 |
+| 0003 | 环境变量 `SLINT_MAX_FPS` 限制动画帧率；顺带把帧间隔从整毫秒改成微秒（160 Hz 下原来是 6 ms 即 166 帧）。 |
+| 0004 | wgpu-hal（29 与 30）在有 GPU 时不再枚举 WARP：在 WARP 上建 D3D12 设备会让开 vGPU 的 Windows Sandbox 虚拟机退出（§11.6）。 |
+
+主机测量用的是只含 0001、0002 的构建；0003 只在设置环境变量时生效，0004 只影响适配器枚举。
+
+补丁后全部方案都能透出 Mica（页脚像素 34–38,30–31,27–32；纯色底对照 32,32,32）。主机数据（`results/render-patched-*.jsonl`，方法同 §11.4、§11.5；`comp` 见 §11.10）：
+
+| 方案 | T_frame ms | 私有 MiB | CPU 动画 % | GPU 3D % | 独占显存 MiB | exe |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| software | 217 | 8.5 | 3.0（无变换） | — | — | 8.36 MB |
+| femtovg | 396 | 87.1 | 10.8 | 0.7 | 34.9 | 8.27 MB |
+| femtovg-wgpu | 827 | 183.0 | 17.2 | 1.3 | 93.2 | 10.96 MB |
+| skia（D3D12） | 692 | 262.2 | 16.3 | 1.0 | 108.9 | 15.92 MB |
+| skia-opengl | 451 | 130.7 | 12.8 | 0.8 | 47.6 | 15.93 MB |
+| skia-software | 291 | 47.9 | 14.0 | — | — | 15.92 MB |
+| vello | 919 | 445.7 | 24.5 | 5.1 | 327.9 | 11.26 MB |
+| comp（software + Composition） | 208 | 13.5 | 0.6 | — | — | 8.39 MB |
+
+- 不再枚举 Vulkan 让 femtovg-wgpu 首帧从 1094 ms 降到 827 ms、启动 CPU 从 969 ms 降到 703 ms；私有内存没有下降（174 → 183 MiB），内存花在 DX12 本身（§11.9）。
+- skia-opengl 是真正的 OpenGL 数据（§11.3 更正）：首帧、内存都明显低于 D3D12。
+- 透明交换链有代价：DirectComposition 按预乘 alpha 合成，dwm.exe 的 CPU 比其他方案高约 15–20 个百分点（§11.8）。
+
+### 11.8 CPU 拆分
+
+用 `thread_cpu.py`（按线程统计 10 s 内的 CPU，按线程起始地址所在模块归类，另用性能计数器读 dwm.exe）：
+
+| 方案 | 进程（几乎全在主线程） | dwm.exe（整个桌面） |
+| --- | ---: | ---: |
+| 桌面空闲 | — | 41–42 |
+| software | 2.2 | 37 |
+| femtovg | 7.3 | 41 |
+| skia-opengl | 6.1 | 42 |
+| skia-software | 11.9 | 42 |
+| skia（D3D12） | 11.3（另 0.3 在 NVIDIA 驱动线程） | 58 |
+| femtovg-wgpu | 13.9 | 57 |
+| vello | 17.7（另 0.3） | 64 |
+| comp | 0.5 | 43（静止时 44） |
+
+dwm.exe 的基线随桌面上其他内容在 37–45 之间波动，只有十几个点以上的差别可信。
+
+**为什么 CPU 光栅化的 skia-software 不比 GPU 渲染器贵**：
+
+1. **只重画变化的区域**。Slint 只在软件 surface 上开 partial rendering（Skia 的 GL/wgpu surface 与 femtovg 每帧整窗重画）。`SLINT_SKIA_PARTIAL_RENDERING=log` 显示每帧只重画 5.5% 的像素，即 logo 的包围盒。临时关掉 partial rendering（诊断构建，未提交）后，skia-software 从 11.7% 升到 32%。
+2. **GPU 路径的瓶颈在 CPU 端**。GPU 3D 引擎占用只有 0.7–1.3%（vello 5%），时间花在主线程上：Slint 遍历元素树、渲染器把整窗重新编码成绘制命令、驱动的用户态调用，全都同步发生，每秒 160 次。Skia 的 GL 路径比 D3D12 路径省一半（6.1 对 11.3），DX12 的命令录制、围栏和提交在用户态更重。
+3. **C++ 与 Rust 的优化级别不同**。Skia 的 C++ 由它自己的构建以 `-O3` 编译，光栅流水线按 CPU 运行时分派到 AVX2 等 SIMD 实现；所有 Rust 代码（Slint、femtovg、wgpu、vello）按 §2 的 `opt-level = "z"` 编译。改用 `opt-level = 3` 后：software 2.2 → 1.4，femtovg-wgpu 13.9 → 12.5，vello 17.7 → 13.6，femtovg 7.3 → 8.0（波动范围内）；exe 大 1.7–3.7 MB。
+
+结论：Slint 的 GPU 渲染器并没有把工作交给 GPU，CPU 花在“每帧整窗重编码”上；软件渲染只要变化区域小，反而便宜。以上按 160 Hz 出帧；60 Hz 下按帧数比例估算约为 3/8，未实测。
+
+### 11.9 内存
+
+之前给 Mica 做原型（未入库）时说的“GPU 渲染额外几十 MB”指 femtovg 的 OpenGL 路径：主机上私有内存 8 → 87 MiB，Sandbox 开 vGPU 时 65 MiB。经 wgpu/D3D12 的方案多得多，原因分三层：
+
+- **驱动**：GPU 路径都会加载 NVIDIA 用户态驱动。OpenGL 是 nvoglv64.dll（映像 47 MB），D3D12 是 nvwgf2umx.dll（86 MB）加 D3D12Core 和 dxcompiler.dll（20 MB），两者都加载着色器编译器 nvgpucomp64.dll（106 MB）。映像页是共享的，但驱动在运行时分配的命令缓冲、描述符堆和着色器缓存计入私有内存。同为 Skia，OpenGL 131 MiB 对 D3D12 262 MiB。
+- **Vulkan**：补丁前 femtovg-wgpu 与 vello 还会枚举 Vulkan、加载它的驱动。去掉后首帧明显变快，内存没有明显变化。
+- **渲染器自身**：vello 按固定大小预分配计算管线的中间缓冲（`vello_encoding` 0.10 `config.rs`：`tiles`/`lines`/`seg_counts`/`segments` 各 2^21 项、`ptcl` 2^23 项等，源码注释称“为 vello 测试场景和 paris-30k 手选，应当按场景推算”），单份约 165 MB，独占显存实测 328 MiB；这是 vello 的设计，与驱动无关。Skia D3D12 在 Sandbox 的 WARP（没有 NVIDIA 驱动）上仍有 168 MiB，所以 Skia D3D12 的大头也在 Skia 与 D3D12 运行时本身。
+
+### 11.10 用 Windows Composition 做 logo 动画
+
+Slint 的元素没有模糊，软件渲染器也不能旋转。但安装器只在 Windows 上运行，可以把 logo 交给系统合成器：`poc-render` 的 `comp` feature（`src/comp.rs`）在窗口上建 `DesktopWindowTarget`（Windows 10 1803+），用 resvg 把 logo 栅格化一次画进 `CompositionDrawingSurface`，模糊用 D2D 的 `GaussianBlur` 实现 `IGraphicsEffect`（属性 `Blur.BlurAmount` 可动画），旋转、缩放、透明度、模糊全部用 Composition 关键帧动画和 `CubicBezierEasingFunction`，曲线与时长照搬 `animated-logo.tsx`（入场 `blur(10px)` → 0、淡入、2 → 1 倍；摇摆 2.4 s；点击抖动和 1 s 后复位）。Slint 只在原位置留一个透明的点击区，位置由 `absolute-position` 导出。页面其余部分照常用软件渲染器画。
+
+- **效果完整**：包括入场模糊，Slint 的任何渲染器都做不到这一点。
+- **代价**：首帧 208 ms，私有内存 13.5 MiB（软件渲染 8.5），exe 只大 27 KB（resvg 已经在依赖里）；动画期间进程 CPU 0.6%，dwm.exe 在波动范围内看不出增加。动画在 DWM 里按显示器刷新率运行，进程不需要每帧重画。
+- **用 WARP 画 logo**：画 surface 需要一个 D3D11 设备。用硬件设备会加载 NVIDIA 驱动，私有内存变成 68.7 MiB，首帧被拖到 491 ms（`comp-hardware`）；WARP 只画这一次，足够。
+- **Sandbox**：开、关 vGPU 都能运行（§11.6），Sandbox 中入场早期的截图可见模糊与放大，静止后与 skia-software 的画面位置、大小一致。
+- **限制**：logo 画在 Slint 内容之上，不能被 Slint 的弹窗盖住；窗口缩放、DPI 变化时要重新摆位置（PoC 没有做）；Windows 不支持效果的场合（部分远程会话）退回不带模糊的入场；键盘触发需要在 Slint 侧接 `FocusScope`。
+
+### 11.11 结论
+
+只看渲染器（不用 Composition），补丁之后 Skia 是最稳的 GPU 选择：
+
+- Skia 一个 exe 里同时有 OpenGL、D3D12 和 CPU 三条路，可以按 OpenGL → 软件的顺序回落；femtovg 与 wgpu 系的单渲染器构建在没有 GPU 的系统上直接起不来。
+- skia-opengl 首帧 451 ms、131 MiB，CPU 低于 D3D12；skia-software 首帧 291 ms、48 MiB，两种 vGPU 状态下都可用。
+- femtovg-wgpu 和 vello 补丁后能透出 Mica、能在 Sandbox 里运行，但首帧 0.8–0.9 s（Sandbox 1.7–3.5 s）、内存 183 / 446 MiB、CPU 17 / 25%，三项都不如 Skia。
+- Skia 的代价是体积（+7.6 MB）和构建：静态 CRT 必须从源码编 Skia（812 s，需要 LLVM），CI 要缓存这一步。
+
+但对完成页这个需求，**软件渲染器加 Composition（§11.10）更好**：动画完整（含模糊，任何 Slint 渲染器都做不到），首帧与内存几乎等于纯软件渲染（208 ms、13.5 MiB），动画期间进程 CPU 0.6%，exe 只大 27 KB，不需要 vendored 补丁和 Skia 构建，Sandbox 开关 vGPU 都正常。它的限制在 §11.10。
+
+### 11.12 局限
 
 - 只有一台主机、一种显示器刷新率（160 Hz）；没有 60 Hz、核显或 Windows 10 的数据。
-- Slint 没有元素模糊，所有 Slint 方案的入场都少了模糊；WPF 包含模糊。
+- §11.4、§11.5 的 Slint 方案入场没有模糊；§11.10 的 comp 和 WPF 包含模糊。
 - 点击抖动只做了功能实现，没有单独测量开销。
 - 各方案的界面细节不完全一致（WPF 的字体和控件样式来自 Fluent 主题）。
+- §11.8 的拆分来自线程 CPU 时间与诊断构建，没有用采样分析器；dwm.exe 的读数受桌面上其他内容影响。

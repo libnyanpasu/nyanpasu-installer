@@ -9,7 +9,8 @@ from summarize import fmt
 
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
-ORDER = ["software", "femtovg", "femtovg-wgpu", "skia", "skia-opengl", "skia-software", "vello", "wpf", "wpf-160", "wpf-fd"]
+ORDER = ["software", "femtovg", "femtovg-wgpu", "skia", "skia-opengl", "skia-software", "vello", "comp", "comp-hardware",
+         "wpf", "wpf-160", "wpf-fd"]
 
 
 def load(path: Path) -> list[dict]:
@@ -38,9 +39,11 @@ def column(rs: list[dict], get) -> list[float]:
     return values
 
 
-def host() -> None:
-    records = load(RESULTS / "render-animated.jsonl") + load(RESULTS / "render-static.jsonl")
-    print("### Host: first frame and memory (animated, after 2 s)\n")
+def host(prefix: str = "render") -> None:
+    records = load(RESULTS / f"{prefix}-animated.jsonl") + load(RESULTS / f"{prefix}-static.jsonl")
+    if not records:
+        return
+    print(f"### Host ({prefix}): first frame and memory (animated, after 2 s)\n")
     print("| renderer | n | T_show ms | T_frame ms | working set MiB | private MiB | startup CPU ms |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
     for label, rs in groups(records, "animated").items():
@@ -52,7 +55,7 @@ def host() -> None:
             f" | {fmt(column(ok, lambda r: r['memory']['private_mib']), 1)}"
             f" | {fmt(column(ok, lambda r: r['cpu_ms']))} |"
         )
-    print("\n### Host: 10 s window, animated vs static\n")
+    print(f"\n### Host ({prefix}): 10 s window, animated vs static\n")
     print("| renderer | CPU % animated | CPU % static | GPU 3D % animated | GPU 3D % static"
           " | dedicated MiB | shared MiB | private MiB after |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
@@ -70,11 +73,11 @@ def host() -> None:
         )
 
 
-def sandbox() -> None:
-    records = load(RESULTS / "sandbox-render" / "render-sandbox.jsonl")
+def sandbox(directory: str = "sandbox-render") -> None:
+    records = load(RESULTS / directory / "render-sandbox.jsonl")
     if not records:
         return
-    print("\n### Sandbox\n")
+    print(f"\n### Sandbox ({directory})\n")
     print("| renderer | vGPU | first T_frame | warm T_frame | CPU % animated (warm) | private MiB (warm) |")
     print("| --- | --- | ---: | ---: | ---: | ---: |")
     for vgpu in ("vgpu", "novgpu"):
@@ -94,4 +97,6 @@ def sandbox() -> None:
 
 if __name__ == "__main__":
     host()
+    host("render-patched")
     sandbox()
+    sandbox("sandbox-render-patched")

@@ -1,0 +1,53 @@
+{"cold":false,"cpu_ms":78.125,"early_exit_code":"0x00000001","end":"exited","host_elevated":true,"label":"skia-opengl","measured":null,"memory":{"peak_working_set_mib":21.51953125,"private_mib":0.07421875,"working_set_mib":0.03125},"probe":"content","run":0,"t_frame_ms":null,"t_show_ms":null,"tag":"novgpu-first"}
+Cannot convert argument "h", with value: "", for "SetForegroundWindow" to type 
+"System.IntPtr": "Cannot convert null to type "System.IntPtr"."
+At C:\bench\tools\shot.ps1:18 char:1
++ [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 30 ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:) [], MethodException
+    + FullyQualifiedErrorId : MethodArgumentConversionInvalidCastArgument
+ 
+Cannot convert argument "h", with value: "", for "DwmGetWindowAttribute" to typ
+e "System.IntPtr": "Cannot convert null to type "System.IntPtr"."
+At C:\bench\tools\shot.ps1:19 char:25
++ ... ect W+RECT; [W]::DwmGetWindowAttribute($h, 9, [ref]$r, 16) | Out-Null ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:) [], MethodException
+    + FullyQualifiedErrorId : MethodArgumentConversionInvalidCastArgument
+ 
+New-Object : Exception calling ".ctor" with "2" argument(s): "Parameter is not 
+valid."
+At C:\bench\tools\shot.ps1:20 char:8
++ $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
++        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [New-Object], MethodInvoca 
+   tionException
+    + FullyQualifiedErrorId : ConstructorInvokedThrowException,Microsoft.Power 
+   Shell.Commands.NewObjectCommand
+ 
+Exception calling "FromImage" with "1" argument(s): "Value cannot be null.
+Parameter name: image"
+At C:\bench\tools\shot.ps1:21 char:1
++ $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:) [], MethodInvocationException
+    + FullyQualifiedErrorId : ArgumentNullException
+ 
+You cannot call a method on a null-valued expression.
+At C:\bench\tools\shot.ps1:21 char:50
++ ... ics]::FromImage($bmp); $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)
++                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : InvokeMethodOnNull
+ 
+You cannot call a method on a null-valued expression.
+At C:\bench\tools\shot.ps1:22 char:1
++ $bmp.Save($Out); Write-Output "saved $Out $($bmp.Width)x$($bmp.Height ...
++ ~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : InvokeMethodOnNull
+ 
+saved C:\bench\out\shots\novgpu-skia-opengl-0.png x pid=7120
+{"cold":false,"cpu_ms":15.625,"early_exit_code":"0x00000001","end":"exited","host_elevated":true,"label":"skia-opengl","measured":null,"memory":{"peak_working_set_mib":20.12890625,"private_mib":0.07421875,"working_set_mib":0.03125},"probe":"content","run":0,"t_frame_ms":null,"t_show_ms":null,"tag":"novgpu-warm"}
+{"cold":false,"cpu_ms":31.25,"early_exit_code":"0x00000001","end":"exited","host_elevated":true,"label":"skia-opengl","measured":null,"memory":{"peak_working_set_mib":20.13671875,"private_mib":0.07421875,"working_set_mib":0.03125},"probe":"content","run":1,"t_frame_ms":null,"t_show_ms":null,"tag":"novgpu-warm"}
+{"cold":false,"cpu_ms":31.25,"early_exit_code":"0x00000001","end":"exited","host_elevated":true,"label":"skia-opengl","measured":null,"memory":{"peak_working_set_mib":20.1875,"private_mib":0.07421875,"working_set_mib":0.03125},"probe":"content","run":2,"t_frame_ms":null,"t_show_ms":null,"tag":"novgpu-warm"}

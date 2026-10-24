@@ -30,6 +30,17 @@ CANDIDATES = {
     "wpf": ("poc-wpf-sc", "poc-wpf.exe", None),
     "wpf-fd": ("poc-wpf", "poc-wpf.exe", None),
 }
+# Built with the vendored Slint patches (STAGE=target/stage-patched build-render.sh).
+PATCHED = {
+    "software": ("poc-render-software.exe", "poc-render-software.exe", None),
+    "femtovg": ("poc-render-femtovg.exe", "poc-render-femtovg.exe", None),
+    "femtovg-wgpu": ("poc-render-femtovg-wgpu.exe", "poc-render-femtovg-wgpu.exe", None),
+    "skia": ("poc-render-skia.exe", "poc-render-skia.exe", None),
+    "skia-opengl": ("poc-render-skia-opengl.exe", "poc-render-skia-opengl.exe", None),
+    "skia-software": ("poc-render-skia.exe", "poc-render-skia.exe", "skia-software"),
+    "vello": ("poc-render-vello.exe", "poc-render-vello.exe", None),
+    "comp": ("poc-render-software-comp.exe", "poc-render-software-comp.exe", None),
+}
 
 
 def stage() -> None:
@@ -83,8 +94,13 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--reps", type=int, default=2)
     parser.add_argument("--vgpu", default="Enable")
-    parser.add_argument("labels", nargs="*", default=list(CANDIDATES))
+    parser.add_argument("--patched", action="store_true")
+    parser.add_argument("labels", nargs="*")
     args = parser.parse_args()
+    global STAGE, OUT, CANDIDATES
+    if args.patched:
+        STAGE, OUT, CANDIDATES = ROOT / "target" / "stage-patched", ROOT / "results" / "sandbox-render-patched", PATCHED
+    args.labels = args.labels or list(CANDIDATES)
 
     stage()
     if TOOLS.exists():
