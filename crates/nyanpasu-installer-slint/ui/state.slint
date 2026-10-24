@@ -61,6 +61,8 @@ export global ViewState {
     // Uninstall
     in-out property <bool> delete-data;
     in property <string> license-text;
+    // Resolved by the host: Slint falls back to sans-serif for a missing family.
+    in property <string> monospace-font;
 
     // Compact update window
     in property <string> from-version;

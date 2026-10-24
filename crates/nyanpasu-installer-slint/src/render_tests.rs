@@ -407,6 +407,8 @@ fn snapshots_render_in_every_locale_and_scheme() {
                     w.global::<Palette>().set_color_scheme(scheme);
                     w.global::<crate::ui::ViewState>()
                         .set_show_log(name.ends_with("-log"));
+                    w.global::<crate::ui::ViewState>()
+                        .set_monospace_font(crate::font::monospace_font().into());
                     View::Installer(w)
                 };
                 slint::select_bundled_translation(language.locale()).unwrap();

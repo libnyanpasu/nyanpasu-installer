@@ -100,7 +100,7 @@ export component ResultPage inherits Rectangle {
             foreground: Palette.foreground;
             text: ViewState.log-path; wrap: no-wrap; overflow: elide;
         }
-        TextEdit { text: ViewState.log-text; read-only: true; font-size: 12px; }
+        TextEdit { text: ViewState.log-text; read-only: true; font-size: 12px; font-family: ViewState.monospace-font; }
     }
 }
 

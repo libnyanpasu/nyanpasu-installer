@@ -128,7 +128,7 @@ impl Fs for WindowsFs {
                 .parent()
                 .ok_or_else(|| io::Error::other("missing path parent"))?;
         }
-        let mut canonical = current.canonicalize()?;
+        let mut canonical = dunce::canonicalize(current)?;
         for part in suffix.into_iter().rev() {
             canonical.push(part);
         }

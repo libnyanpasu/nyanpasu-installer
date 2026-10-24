@@ -10,6 +10,7 @@ license.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+dunce.workspace = true
 nyanpasu-bundler = { path = '../nyanpasu-bundler' }
 nyanpasu-installer-core = { path = '../nyanpasu-installer-core' }
 nyanpasu-installer-format = { path = '../nyanpasu-installer-format' }

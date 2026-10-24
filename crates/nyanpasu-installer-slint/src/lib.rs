@@ -1,6 +1,7 @@
 //! Slint renderer over the installer session facade.
 #[cfg(windows)]
 mod dialog;
+mod font;
 mod language;
 mod render;
 #[cfg(test)]
@@ -101,6 +102,10 @@ pub fn run(
     } else {
         View::Installer(ui::InstallerWindow::new().context(WindowSnafu)?)
     };
+    if let View::Installer(w) = &view {
+        w.global::<ui::ViewState>()
+            .set_monospace_font(font::monospace_font().into());
+    }
     render(&view, &initial);
     let weak = match &view {
         View::Installer(w) => WeakView::Installer(w.as_weak()),

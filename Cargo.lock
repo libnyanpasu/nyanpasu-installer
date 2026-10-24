@@ -967,6 +967,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
 name = "editpe"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2662,6 +2668,7 @@ dependencies = [
 name = "nyanpasu-installer-core"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "nyanpasu-installer-format",
  "semver",
  "serde",
@@ -2677,6 +2684,7 @@ dependencies = [
 name = "nyanpasu-installer-e2e"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "nyanpasu-bundler",
  "nyanpasu-installer-core",
  "nyanpasu-installer-format",
@@ -2704,6 +2712,7 @@ name = "nyanpasu-installer-slint"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "fontique",
  "i-slint-backend-winit",
  "nyanpasu-installer-core",
  "png",

@@ -100,7 +100,7 @@ impl State for WindowsState {
         super::vc_runtime::install(executable)
     }
     fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf> {
-        path.canonicalize()
+        dunce::canonicalize(path)
     }
     fn exists(&mut self, path: &Path) -> io::Result<bool> {
         path.try_exists()

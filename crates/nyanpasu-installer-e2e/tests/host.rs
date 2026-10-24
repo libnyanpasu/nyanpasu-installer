@@ -73,7 +73,7 @@ fn fresh(case: &Fixture) {
     assert!(case.install.join("nyanpasu-e2e-helper.exe").exists());
     assert!(!case.install.join("sidecar").exists());
     let key = case.key().unwrap();
-    let dir = fs::canonicalize(&case.install).unwrap();
+    let dir = dunce::canonicalize(&case.install).unwrap();
     let uninstaller = format!("\"{}\"", dir.join("uninstall.exe").display());
     for (name, expected) in [
         ("DisplayName", case.name.clone()),

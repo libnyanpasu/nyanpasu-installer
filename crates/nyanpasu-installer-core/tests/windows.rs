@@ -107,6 +107,22 @@ fn registry_values_round_trip_and_removal_in_throwaway_hkcu_key() {
 }
 
 #[test]
+fn normalized_paths_are_not_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("not yet created").join("Clash Nyanpasu");
+    for path in [dir.path().to_path_buf(), missing] {
+        let normalized = WindowsFs::default().normalize(&path).unwrap();
+        // These paths are shown to the user and written to the registry.
+        assert!(
+            !normalized.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            normalized.display()
+        );
+        assert!(normalized.is_absolute());
+    }
+}
+
+#[test]
 fn shell_links_accept_filesystem_normalized_targets() {
     let dir = tempfile::tempdir().unwrap();
     let target = WindowsFs::default()
