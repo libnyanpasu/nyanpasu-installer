@@ -1,7 +1,8 @@
 //! Snapshot-to-widget mapping; policy stays in core.
 use nyanpasu_installer_core::{
-    Action, Detail, Event, FailureKind, LogLine, Maintenance, Phase, PrimaryAction, Prompt, Scope,
-    Screen, Snapshot, StepKind, StepState, VersionRelation,
+    Action, Dependency, DependencyKind, DependencyState, Detail, Event, FailureKind, LogLine,
+    Maintenance, Phase, PrimaryAction, Prompt, Scope, Screen, Snapshot, StepKind, StepState,
+    VersionRelation,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -31,7 +32,7 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
     let language = Language::from_id(&s.choices.language);
     let _ = slint::select_bundled_translation(language.locale());
     let text = view.texts();
-    let detail = detail_text(&text, &s.detail);
+    let detail = detail_text(&text, &s.detail, language);
     match view {
         View::Update(window) => {
             let w = window.global::<ui::ViewState>();
@@ -121,20 +122,30 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
             });
             w.set_progress(s.progress as f32);
             w.set_progress_detail(detail);
-            w.set_steps(ModelRc::new(VecModel::from(
-                s.steps
-                    .iter()
-                    .map(|step| ui::Step {
-                        label: step_text(&text, step.kind),
-                        state: match step.state {
-                            StepState::Pending => ui::StepState::Pending,
-                            StepState::Running => ui::StepState::Active,
-                            StepState::Complete => ui::StepState::Done,
-                            StepState::Failed => ui::StepState::Failed,
-                        },
-                    })
-                    .collect::<Vec<_>>(),
-            )));
+            let mut steps = Vec::new();
+            for step in &s.steps {
+                steps.push(ui::Step {
+                    label: step_text(&text, step.kind),
+                    state: step_state(step.state),
+                    child: false,
+                });
+                if step.kind == StepKind::Dependencies {
+                    for child in &s.dependencies {
+                        let state = match &child.state {
+                            DependencyState::Pending => StepState::Pending,
+                            DependencyState::Failed => StepState::Failed,
+                            s if s.terminal() => StepState::Complete,
+                            _ => StepState::Running,
+                        };
+                        steps.push(ui::Step {
+                            label: dependency_summary(&text, child, language),
+                            state: step_state(state),
+                            child: true,
+                        });
+                    }
+                }
+            }
+            w.set_steps(ModelRc::new(VecModel::from(steps)));
             w.set_prompt_privileged(
                 s.pending_prompt
                     .as_ref()
@@ -187,7 +198,7 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
             w.set_log_text(
                 s.log_lines
                     .iter()
-                    .map(|line| log_text(&text, line))
+                    .map(|line| log_text(&text, line, language, &s.dependencies))
                     .collect::<Vec<_>>()
                     .join("\n")
                     .into(),
@@ -204,19 +215,104 @@ fn step_text(t: &ui::Texts<'_>, kind: StepKind) -> SharedString {
         StepKind::Shortcuts => t.get_shortcuts(),
         StepKind::RemoveFiles => t.get_remove_files(),
         StepKind::Rollback => t.get_rollback(),
-        StepKind::VcRuntime => t.get_vc_runtime(),
-        StepKind::WebView2 => t.get_webview(),
+        StepKind::Dependencies => t.get_dependencies(),
     }
 }
-fn detail_text(t: &ui::Texts<'_>, detail: &Detail) -> SharedString {
+fn step_state(state: StepState) -> ui::StepState {
+    match state {
+        StepState::Pending => ui::StepState::Pending,
+        StepState::Running => ui::StepState::Active,
+        StepState::Complete => ui::StepState::Done,
+        StepState::Failed => ui::StepState::Failed,
+    }
+}
+fn dependency_name(t: &ui::Texts<'_>, kind: DependencyKind) -> SharedString {
+    match kind {
+        DependencyKind::VcRuntime => t.get_vc_name(),
+        DependencyKind::WebView2 => t.get_webview_name(),
+    }
+}
+fn transfer_text(
+    t: &ui::Texts<'_>,
+    name: &str,
+    done: u64,
+    total: Option<u64>,
+    download: bool,
+    language: Language,
+) -> SharedString {
+    let (amount, known) = crate::transfer::amounts(done, total, language);
+    if let Some((percent, len)) = known {
+        let percent = i32::from(percent);
+        if download {
+            t.invoke_downloading(name.into(), percent, amount.into(), len.into())
+        } else {
+            t.invoke_extracting(name.into(), percent, amount.into(), len.into())
+        }
+    } else {
+        t.invoke_downloading_unknown(name.into(), amount.into())
+    }
+}
+fn dependency_text(
+    t: &ui::Texts<'_>,
+    kind: DependencyKind,
+    state: &DependencyState,
+    required: Option<&str>,
+    language: Language,
+) -> SharedString {
+    let name = dependency_name(t, kind);
+    let status = match state {
+        DependencyState::Pending => t.get_pending(),
+        DependencyState::Checking => t.get_checking(),
+        DependencyState::Satisfied { version } => {
+            let found = t.invoke_found(version.as_deref().unwrap_or_default().into());
+            if let Some(required) = required {
+                t.invoke_required(found, required.into())
+            } else {
+                found
+            }
+        }
+        DependencyState::Downloading { done, total } => {
+            return transfer_text(t, &name, *done, *total, true, language);
+        }
+        DependencyState::Verifying => t.get_verifying(),
+        DependencyState::Installing => t.get_installing(),
+        DependencyState::Installed { version } => {
+            t.invoke_installed(version.as_deref().unwrap_or_default().into())
+        }
+        DependencyState::Failed => t.get_dependency_failed(),
+        DependencyState::Continued => t.get_continued(),
+    };
+    format!("{name}: {status}").into()
+}
+fn dependency_summary(t: &ui::Texts<'_>, child: &Dependency, language: Language) -> SharedString {
+    if let DependencyState::Downloading { done, total } = child.state {
+        let downloading = t.invoke_download_start(dependency_name(t, child.kind));
+        if let Some(total) = total {
+            format!(
+                "{downloading}  {}%",
+                crate::transfer::percentage(done, total)
+            )
+            .into()
+        } else {
+            downloading
+        }
+    } else {
+        dependency_text(
+            t,
+            child.kind,
+            &child.state,
+            child.required.as_deref(),
+            language,
+        )
+    }
+}
+fn detail_text(t: &ui::Texts<'_>, detail: &Detail, language: Language) -> SharedString {
     match detail {
-        Detail::InstallingVcRuntime => t.get_vc_runtime(),
+        Detail::Dependency { kind, state } => dependency_text(t, *kind, state, None, language),
         Detail::None => SharedString::default(),
-        Detail::Copying { file, index, total } => t.invoke_copying(
-            file.as_str().into(),
-            (*index).min(i32::MAX as usize) as i32,
-            (*total).min(i32::MAX as usize) as i32,
-        ),
+        Detail::Copying {
+            file, done, len, ..
+        } => transfer_text(t, file, *done, Some(*len), false, language),
         Detail::WaitingForApp { name } => t.invoke_waiting(name.as_str().into()),
     }
 }
@@ -253,20 +349,48 @@ fn phase_text(t: &ui::Texts<'_>, phase: Phase) -> SharedString {
         Phase::Launch => t.get_launch(),
     }
 }
-fn log_text(t: &ui::Texts<'_>, line: &LogLine) -> String {
+fn log_text(
+    t: &ui::Texts<'_>,
+    line: &LogLine,
+    language: Language,
+    dependencies: &[Dependency],
+) -> String {
     match line {
+        LogLine::Event(Event::StepStarted { step }) => step_text(t, *step).to_string(),
         LogLine::Event(Event::RebootRequired) => t.get_restart_recommended().to_string(),
         LogLine::Event(Event::Phase(phase)) => phase_text(t, *phase).to_string(),
-        LogLine::Event(Event::Progress {
-            step,
-            done,
-            total,
-            detail,
-        }) => format!(
-            "{}: {done}/{total} {}",
-            step_text(t, *step),
-            detail_text(t, detail)
-        ),
+        LogLine::Event(Event::FileStarted { file, .. }) => {
+            t.invoke_extract_start(file.as_str().into()).to_string()
+        }
+        LogLine::Event(Event::FileExtracted { file, len }) => t
+            .invoke_extracted(
+                file.as_str().into(),
+                crate::transfer::amount(*len, *len, language).into(),
+            )
+            .to_string(),
+        LogLine::Event(Event::DownloadStarted { kind }) => t
+            .invoke_download_start(dependency_name(t, *kind))
+            .to_string(),
+        LogLine::Event(Event::Downloaded { kind, len }) => t
+            .invoke_downloaded(
+                dependency_name(t, *kind),
+                crate::transfer::amount(*len, *len, language).into(),
+            )
+            .to_string(),
+        LogLine::Event(Event::Dependency { kind, state }) => dependency_text(
+            t,
+            *kind,
+            state,
+            dependencies
+                .iter()
+                .find(|d| d.kind == *kind)
+                .and_then(|d| d.required.as_deref()),
+            language,
+        )
+        .to_string(),
+        LogLine::Event(Event::Progress { detail, .. }) => {
+            detail_text(t, detail, language).to_string()
+        }
         LogLine::Event(Event::Warning {
             phase,
             plugin,

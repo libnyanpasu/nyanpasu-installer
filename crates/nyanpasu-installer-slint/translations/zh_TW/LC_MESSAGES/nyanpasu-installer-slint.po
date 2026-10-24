@@ -290,3 +290,60 @@ msgstr "是否在沒有 Visual C++ 執行階段的情況下繼續？部分核心
 
 msgid "Continue"
 msgstr "繼續"
+
+msgid "Check dependencies"
+msgstr "檢查相依元件"
+
+msgid "Visual C++ runtime"
+msgstr "Visual C++ 執行階段"
+
+msgid "WebView2 Evergreen"
+msgstr "WebView2 Evergreen"
+
+msgid "pending"
+msgstr "等待中"
+
+msgid "checking…"
+msgstr "正在檢查…"
+
+msgid "verifying signature…"
+msgstr "正在驗證簽章…"
+
+msgid "installing…"
+msgstr "正在安裝…"
+
+msgid "failed"
+msgstr "失敗"
+
+msgid "continued without it"
+msgstr "未安裝，繼續執行"
+
+msgid "found {}"
+msgstr "已找到 {}"
+
+msgid "{} (required ≥ {})"
+msgstr "{}（需要 ≥ {}）"
+
+msgid "installed {}"
+msgstr "已安裝 {}"
+
+msgid "Extracting {}"
+msgstr "正在解壓縮 {}"
+
+msgid "Downloading {}"
+msgstr "正在下載 {}"
+
+msgid "Extracting {}  {}%  {} of {}"
+msgstr "正在解壓縮 {}  {}%  已解壓縮 {}，共 {}"
+
+msgid "Extracted {} ({})"
+msgstr "已完成解壓縮 {}（{}）"
+
+msgid "Downloading {}  {}%  {} of {}"
+msgstr "正在下載 {}  {}%  已下載 {}，共 {}"
+
+msgid "Downloading {}  {}"
+msgstr "正在下載 {}  已下載 {}"
+
+msgid "Downloaded {} ({})"
+msgstr "已完成下載 {}（{}）"

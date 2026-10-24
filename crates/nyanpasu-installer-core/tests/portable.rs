@@ -11,7 +11,7 @@ use nyanpasu_installer_core::{
     cli::{Args, UiMode},
     detect::{self, Hive, Key, Registry, Value},
     engine::{Context, Engine, Mode, Phase, Plan, Plugin, PluginError},
-    events::{Answer, Detail, Event, Events, Prompt, Prompter},
+    events::{Answer, Detail, Event, Events, Prompt, Prompter, StepKind},
     integration::{Shell, Shortcut, ShortcutLocation},
     model::*,
     plugins::{self, Commands, Folders, Processes, RunAs, WebView},
@@ -406,12 +406,16 @@ struct FakeWebView {
     fail: bool,
 }
 impl WebView for FakeWebView {
-    fn installed(&mut self) -> io::Result<bool> {
+    fn installed(&mut self) -> io::Result<Option<String>> {
         self.detects += 1;
-        Ok(self.installed)
+        Ok(self.installed.then(|| "123.0.0.0".into()))
     }
-    fn install(&mut self, mode: &WebViewMode) -> io::Result<()> {
+    fn obtain(&mut self, mode: &WebViewMode, _: &mut dyn Events) -> io::Result<PathBuf> {
         self.installs.push(mode.clone());
+        Ok("/temp/webview.exe".into())
+    }
+    fn install(&mut self, _: &Path) -> io::Result<()> {
+        self.installed = !self.fail;
         if self.fail { Err(injected()) } else { Ok(()) }
     }
 }
@@ -710,7 +714,33 @@ fn corruption_truncation_payload_codec_and_cancellation_fail_before_commit() {
         }
         assert!(apply(&mut world, &plan).is_err(), "scenario {scenario}");
         assert_eq!(world.fs.snapshot(), before, "scenario {scenario}");
+        if scenario < 5 {
+            assert!(
+                !world
+                    .events
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, Event::FileExtracted { .. }))
+            );
+        }
     }
+}
+
+#[test]
+fn copy_step_starts_before_its_first_file() {
+    let (mut world, plan) = World::upgrade();
+    apply(&mut world, &plan).unwrap();
+    let events = &world.events.events;
+    let position = |f: fn(&Event) -> bool| events.iter().position(f).unwrap();
+    assert!(
+        position(|e| matches!(
+            e,
+            Event::Progress {
+                step: StepKind::CopyFiles,
+                ..
+            }
+        )) < position(|e| matches!(e, Event::FileStarted { .. }))
+    );
 }
 
 #[test]
@@ -1195,7 +1225,10 @@ fn webview_sources_detection_skip_and_failure() {
                     .on(Phase::BeforeInstall, &plan, &mut world.context())
                     .unwrap();
                 let detect = !update && mode != WebViewMode::Fixed;
-                assert_eq!(world.webview.detects, usize::from(detect));
+                assert_eq!(
+                    world.webview.detects,
+                    usize::from(detect) + usize::from(detect && !installed)
+                );
                 assert_eq!(
                     world.webview.installs.len(),
                     usize::from(detect && !installed)
@@ -1941,8 +1974,8 @@ fn corrupt_record_uninstall_first_never_runs_the_bare_stub_as_legacy_nsis() {
 mod sessions {
     use super::*;
     use nyanpasu_installer_core::session::{
-        self, Elevation, Environment, InstallerClient, Log, LogLine, MonotonicClock, Ports,
-        Session, Snapshot,
+        self, Clock, Elevation, Environment, InstallerClient, Log, LogLine, Ports, Session,
+        Snapshot,
     };
     use std::sync::{Arc, Mutex, mpsc};
     #[derive(Clone)]
@@ -2046,6 +2079,12 @@ mod sessions {
             Ok(())
         }
     }
+    struct FrozenClock;
+    impl Clock for FrozenClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
     struct Harness {
         client: InstallerClient,
         updates: mpsc::Receiver<Snapshot>,
@@ -2090,7 +2129,7 @@ mod sessions {
                 engine,
                 Box::new(FakeEnvironment { writable }),
                 Box::new(MemoryLog(log.clone())),
-                Box::new(MonotonicClock::default()),
+                Box::new(FrozenClock),
             )
             .unwrap();
             let updates = client.subscribe();
@@ -2102,7 +2141,7 @@ mod sessions {
                 log,
             }
         }
-        fn until(&self, predicate: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        fn until(&self, mut predicate: impl FnMut(&Snapshot) -> bool) -> Snapshot {
             let mut revision = 0;
             loop {
                 let s = self
@@ -2130,6 +2169,402 @@ mod sessions {
         }
     }
     #[test]
+    fn dependency_step_composition_matches_the_plan() {
+        use nyanpasu_installer_core::{DependencyKind, StepKind};
+        for (update, vc, web, uninstall) in [
+            (false, true, true, false),
+            (true, true, true, false),
+            (false, true, false, false),
+            (false, false, false, false),
+            (false, true, true, true),
+        ] {
+            let (world, mut plan) = if uninstall {
+                World::upgrade()
+            } else {
+                vc_world()
+            };
+            plan.args.update = update;
+            plan.update = update;
+            plan.manifest.plugins.webview = if web {
+                WebViewMode::Embed
+            } else {
+                WebViewMode::Fixed
+            };
+            if !vc {
+                plan.manifest.plugins.vc_runtime = None;
+            }
+            if uninstall {
+                plan.mode = Mode::Uninstall;
+            }
+            let h = Harness::spawn(world, plan, Engine::new(plugins::builtins()), true);
+            h.start();
+            let done = h.until(|s| s.exit_code.is_some());
+            assert_eq!(done.exit_code, Some(0));
+            let expected =
+                usize::from(vc && !uninstall) + usize::from(web && !update && !uninstall);
+            assert_eq!(done.dependencies.len(), expected);
+            assert_eq!(
+                done.steps.iter().any(|s| s.kind == StepKind::Dependencies),
+                expected > 0
+            );
+            if expected > 0 {
+                assert_eq!(done.steps[0].kind, StepKind::Dependencies);
+            }
+            assert_eq!(
+                done.dependencies
+                    .iter()
+                    .any(|d| d.kind == DependencyKind::WebView2),
+                web && !update && !uninstall
+            );
+        }
+    }
+    struct DependencyScript;
+    impl Plugin for DependencyScript {
+        fn name(&self) -> &'static str {
+            "DependencyScript"
+        }
+        fn on(&self, phase: Phase, _: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError> {
+            use nyanpasu_installer_core::{DependencyKind, DependencyState};
+            if phase != Phase::BeforeInstall {
+                return Ok(());
+            }
+            for name in ["first.exe", "second.exe"] {
+                cx.events.emit(Event::Progress {
+                    step: nyanpasu_installer_core::StepKind::StopApps,
+                    done: 0,
+                    total: 0,
+                    detail: Detail::WaitingForApp { name: name.into() },
+                });
+                cx.events.emit(Event::SystemTask {
+                    task: "checkpoint".into(),
+                    outcome: "waiting".into(),
+                });
+            }
+            cx.events.emit(Event::DownloadStarted {
+                kind: DependencyKind::VcRuntime,
+            });
+            for state in [
+                DependencyState::Checking,
+                DependencyState::Downloading {
+                    done: 1,
+                    total: Some(10),
+                },
+                DependencyState::Downloading {
+                    done: 2,
+                    total: Some(10),
+                },
+                DependencyState::Downloading {
+                    done: 10,
+                    total: Some(10),
+                },
+            ] {
+                cx.events.emit(Event::Dependency {
+                    kind: DependencyKind::VcRuntime,
+                    state,
+                });
+                // Structural diagnostics flush progress even under a frozen clock.
+                cx.events.emit(Event::SystemTask {
+                    task: "checkpoint".into(),
+                    outcome: "observed".into(),
+                });
+            }
+            cx.events.emit(Event::Downloaded {
+                kind: DependencyKind::VcRuntime,
+                len: 10,
+            });
+            for state in [
+                DependencyState::Verifying,
+                DependencyState::Installing,
+                DependencyState::Installed {
+                    version: Some("14.51.36247".into()),
+                },
+            ] {
+                cx.events.emit(Event::Dependency {
+                    kind: DependencyKind::VcRuntime,
+                    state,
+                });
+            }
+            cx.events.emit(Event::FileStarted {
+                file: "script-only.bin".into(),
+                len: 100,
+            });
+            for done in [10, 50, 100] {
+                cx.events.emit(Event::Progress {
+                    step: nyanpasu_installer_core::StepKind::CopyFiles,
+                    done,
+                    total: 100,
+                    detail: Detail::Copying {
+                        file: "script-only.bin".into(),
+                        done,
+                        len: 100,
+                        index: 1,
+                        total: 1,
+                    },
+                });
+                if done < 100 {
+                    cx.events.emit(Event::SystemTask {
+                        task: "checkpoint".into(),
+                        outcome: "observed".into(),
+                    });
+                }
+            }
+            cx.events.emit(Event::FileExtracted {
+                file: "script-only.bin".into(),
+                len: 100,
+            });
+            Ok(())
+        }
+    }
+    #[test]
+    fn live_progress_is_replaced_and_finals_survive_coalescing_without_disk_ticks() {
+        use nyanpasu_installer_core::{DependencyState, StepKind, StepState};
+        let (world, plan) = vc_world();
+        let installed = plan.manifest.files.clone();
+        let h = Harness::spawn(
+            world,
+            plan,
+            Engine::new(vec![Box::new(DependencyScript)]),
+            true,
+        );
+        h.start();
+        let mut live_ticks = vec![];
+        let mut extraction_ticks = vec![];
+        let mut waiting = vec![];
+        let done = h.until(|s| {
+            for line in &s.log_lines {
+                if let LogLine::Event(Event::Progress {
+                    detail: Detail::WaitingForApp { name },
+                    ..
+                }) = line
+                {
+                    waiting.push(name.clone());
+                }
+            }
+            let live: Vec<_> = s
+                .log_lines
+                .iter()
+                .filter_map(|l| match l {
+                    LogLine::Event(Event::Dependency {
+                        state: DependencyState::Downloading { done, .. },
+                        ..
+                    }) => Some(*done),
+                    _ => None,
+                })
+                .collect();
+            let extracting: Vec<_> = s
+                .log_lines
+                .iter()
+                .filter_map(|line| match line {
+                    LogLine::Event(Event::Progress {
+                        detail: Detail::Copying { done, .. },
+                        ..
+                    }) => Some(*done),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                s.log_lines
+                    .iter()
+                    .filter(|line| matches!(
+                        line,
+                        LogLine::Event(
+                            Event::FileStarted { .. }
+                                | Event::DownloadStarted { .. }
+                                | Event::Progress {
+                                    detail: Detail::Copying { .. } | Detail::WaitingForApp { .. },
+                                    ..
+                                }
+                                | Event::Dependency {
+                                    state: DependencyState::Downloading { .. },
+                                    ..
+                                }
+                        )
+                    ))
+                    .count()
+                    <= 1
+            );
+            assert!(live.len() + extracting.len() <= 1);
+            extraction_ticks.extend(extracting);
+            if let Some(done) = live.first() {
+                live_ticks.push(*done);
+                assert_eq!(s.steps[0].state, StepState::Running);
+            }
+            if s.dependencies
+                .first()
+                .is_some_and(|d| matches!(d.state, DependencyState::Installed { .. }))
+            {
+                assert_eq!(
+                    s.steps
+                        .iter()
+                        .find(|s| s.kind == StepKind::Dependencies)
+                        .unwrap()
+                        .state,
+                    StepState::Complete
+                );
+            }
+            s.exit_code.is_some()
+        });
+        assert!(waiting.contains(&"first.exe".into()) && waiting.contains(&"second.exe".into()));
+        assert!(!done.log_lines.iter().any(|line| matches!(
+            line,
+            LogLine::Event(Event::FileStarted { .. } | Event::DownloadStarted { .. })
+        )));
+        assert!(live_ticks.contains(&1) && live_ticks.contains(&2) && live_ticks.contains(&10));
+        assert!(extraction_ticks.contains(&10) && extraction_ticks.contains(&50));
+        assert!(!extraction_ticks.contains(&100)); // Final tick is never published with the frozen clock.
+        assert!(!done.log_lines.iter().any(|l| matches!(
+            l,
+            LogLine::Event(
+                Event::Progress { .. }
+                    | Event::Dependency {
+                        state: DependencyState::Downloading { .. },
+                        ..
+                    }
+            )
+        )));
+        let disk = h.log.lock().unwrap();
+        assert!(!disk.iter().any(|l| matches!(
+            l,
+            LogLine::Event(
+                Event::Progress { .. }
+                    | Event::Dependency {
+                        state: DependencyState::Downloading { .. },
+                        ..
+                    }
+            )
+        )));
+        assert_eq!(
+            disk.iter()
+                .filter(|l| matches!(l, LogLine::Event(Event::Downloaded { len: 10, .. })))
+                .count(),
+            1
+        );
+        let starts: Vec<_> = disk
+            .iter()
+            .filter_map(|line| match line {
+                LogLine::Event(Event::StepStarted { step }) => Some(*step),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            starts
+                .iter()
+                .filter(|step| **step == StepKind::Dependencies)
+                .count(),
+            1
+        );
+        assert!(starts.windows(2).all(|pair| pair[0] != pair[1]));
+        for step in [
+            StepKind::StopApps,
+            StepKind::CopyFiles,
+            StepKind::Register,
+            StepKind::Shortcuts,
+        ] {
+            assert!(starts.contains(&step));
+        }
+        for spec in installed {
+            assert_eq!(
+                disk.iter()
+                    .filter(|l| **l
+                        == LogLine::Event(Event::FileExtracted {
+                            file: spec.path.clone(),
+                            len: spec.len
+                        }))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                disk.iter()
+                    .filter(|l| **l
+                        == LogLine::Event(Event::FileStarted {
+                            file: spec.path.clone(),
+                            len: spec.len
+                        }))
+                    .count(),
+                1
+            );
+        }
+    }
+    #[test]
+    fn dependency_failure_continue_and_abort_update_parent_state() {
+        use nyanpasu_installer_core::{DependencyState, StepState};
+        for (ui, cancel) in [
+            (UiMode::Interactive, false),
+            (UiMode::Interactive, true),
+            (UiMode::Passive, false),
+            (UiMode::Silent, false),
+        ] {
+            let (mut world, mut plan) = vc_world();
+            plan.args.ui = ui;
+            world.vc_runtime.fail_verify = true;
+            let h = Harness::spawn(world, plan, Engine::new(plugins::builtins()), true);
+            h.start();
+            if ui == UiMode::Interactive {
+                let prompt = h.until(|s| s.pending_prompt.is_some());
+                assert_eq!(prompt.dependencies[0].state, DependencyState::Failed);
+                assert_eq!(prompt.steps[0].state, StepState::Failed);
+                h.client
+                    .answer(
+                        prompt.pending_prompt.unwrap().id,
+                        if cancel {
+                            Answer::Cancel
+                        } else {
+                            Answer::Continue
+                        },
+                    )
+                    .unwrap();
+            }
+            if !cancel {
+                let continued = h.until(|s| s.dependencies[0].state == DependencyState::Continued);
+                assert_eq!(continued.steps[0].state, StepState::Complete);
+                assert!(continued.exit_code.is_none());
+            }
+            let done = h.until(|s| s.exit_code.is_some());
+            assert_eq!(
+                done.dependencies[0].state,
+                if cancel {
+                    DependencyState::Failed
+                } else {
+                    DependencyState::Continued
+                }
+            );
+            assert_eq!(
+                done.steps[0].state,
+                if cancel {
+                    StepState::Failed
+                } else {
+                    StepState::Complete
+                }
+            );
+            assert_eq!(done.exit_code, Some(i32::from(cancel)));
+        }
+    }
+    #[test]
+    fn aborting_dependency_fails_parent_even_with_a_pending_sibling() {
+        use nyanpasu_installer_core::{DependencyKind, DependencyState, StepState};
+        let (mut world, mut plan) = vc_world();
+        plan.manifest.plugins.webview = WebViewMode::Embed;
+        world.webview.fail = true;
+        let h = Harness::spawn(world, plan, Engine::new(plugins::builtins()), true);
+        h.start();
+        let failed = h.until(|s| {
+            s.dependencies
+                .iter()
+                .any(|d| d.state == DependencyState::Failed)
+        });
+        assert_eq!(failed.steps[0].state, StepState::Failed);
+        assert_eq!(
+            failed
+                .dependencies
+                .iter()
+                .find(|d| d.kind == DependencyKind::VcRuntime)
+                .unwrap()
+                .state,
+            DependencyState::Pending
+        );
+        assert_eq!(h.until(|s| s.exit_code.is_some()).exit_code, Some(1));
+    }
+    #[test]
     fn runtime_reboot_survives_into_finished_snapshot_and_log() {
         let (mut world, plan) = vc_world();
         world.commands.exit = 3010;
@@ -2142,7 +2577,7 @@ mod sessions {
         assert!(
             done.steps
                 .iter()
-                .any(|s| s.kind == nyanpasu_installer_core::StepKind::VcRuntime)
+                .any(|s| s.kind == nyanpasu_installer_core::StepKind::Dependencies)
         );
         assert!(
             h.log
@@ -2211,6 +2646,25 @@ mod sessions {
         let done = h.until(|s| s.exit_code.is_some());
         assert_eq!(done.screen, Screen::Failed);
         assert_eq!(done.failure.unwrap().kind, FailureKind::Installation);
+        let rollback = LogLine::Event(Event::StepStarted {
+            step: nyanpasu_installer_core::StepKind::Rollback,
+        });
+        assert_eq!(
+            done.log_lines
+                .iter()
+                .filter(|line| **line == rollback)
+                .count(),
+            1
+        );
+        assert_eq!(
+            h.log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| **line == rollback)
+                .count(),
+            1
+        );
         assert_eq!(h.fs.lock().unwrap().snapshot(), before);
     }
     #[test]
@@ -2232,6 +2686,27 @@ mod sessions {
         world.payload.fail = true;
         let h = Harness::spawn(world, plan, Engine::new(plugins::builtins()), true);
         assert_eq!(session::run_headless(&h.client), 0);
+        let remove = LogLine::Event(Event::StepStarted {
+            step: nyanpasu_installer_core::StepKind::RemoveFiles,
+        });
+        assert_eq!(
+            h.client
+                .snapshot()
+                .log_lines
+                .iter()
+                .filter(|line| **line == remove)
+                .count(),
+            1
+        );
+        assert_eq!(
+            h.log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| **line == remove)
+                .count(),
+            1
+        );
         assert_eq!(h.fs.lock().unwrap().files.len(), 1);
         assert!(h.fs.lock().unwrap().bytes("/install/user.txt").is_some());
     }
@@ -2379,6 +2854,7 @@ impl nyanpasu_installer_core::vc_runtime::Runtime for FakeVcRuntime {
         &mut self,
         _: nyanpasu_installer_format::vc_runtime::VcRedistMode,
         _: nyanpasu_installer_format::vc_runtime::Architecture,
+        _: &mut dyn Events,
     ) -> io::Result<PathBuf> {
         self.obtained += 1;
         if self.fail_obtain {

@@ -290,3 +290,60 @@ msgstr "Continue without the Visual C++ runtime? Some cores and the service may 
 
 msgid "Continue"
 msgstr "Continue"
+
+msgid "Check dependencies"
+msgstr "Check dependencies"
+
+msgid "Visual C++ runtime"
+msgstr "Visual C++ runtime"
+
+msgid "WebView2 Evergreen"
+msgstr "WebView2 Evergreen"
+
+msgid "pending"
+msgstr "pending"
+
+msgid "checking…"
+msgstr "checking…"
+
+msgid "verifying signature…"
+msgstr "verifying signature…"
+
+msgid "installing…"
+msgstr "installing…"
+
+msgid "failed"
+msgstr "failed"
+
+msgid "continued without it"
+msgstr "continued without it"
+
+msgid "found {}"
+msgstr "found {}"
+
+msgid "{} (required ≥ {})"
+msgstr "{} (required ≥ {})"
+
+msgid "installed {}"
+msgstr "installed {}"
+
+msgid "Extracting {}"
+msgstr "Extracting {}"
+
+msgid "Downloading {}"
+msgstr "Downloading {}"
+
+msgid "Extracting {}  {}%  {} of {}"
+msgstr "Extracting {}  {}%  {} of {}"
+
+msgid "Extracted {} ({})"
+msgstr "Extracted {} ({})"
+
+msgid "Downloading {}  {}%  {} of {}"
+msgstr "Downloading {}  {}%  {} of {}"
+
+msgid "Downloading {}  {}"
+msgstr "Downloading {}  {}"
+
+msgid "Downloaded {} ({})"
+msgstr "Downloaded {} ({})"

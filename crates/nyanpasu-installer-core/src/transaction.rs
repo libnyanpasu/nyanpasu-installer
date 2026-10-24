@@ -390,6 +390,24 @@ impl Transaction {
             let output = fs
                 .create_file(&path)
                 .map_err(|source| file_error(FileStep::Extract, &path, source))?;
+            let detail = Detail::Copying {
+                file: spec.path.clone(),
+                done: 0,
+                len: spec.len,
+                index: index + 1,
+                total: files.len(),
+            };
+            // The step starts before its first file, so the log reads in order.
+            events.emit(Event::Progress {
+                step: StepKind::CopyFiles,
+                done: completed,
+                total,
+                detail: detail.clone(),
+            });
+            events.emit(Event::FileStarted {
+                file: spec.path.clone(),
+                len: spec.len,
+            });
             let mut writer = VerifiedWriter {
                 inner: output,
                 hash: Sha256::new(),
@@ -398,11 +416,7 @@ impl Transaction {
                 completed,
                 total,
                 events,
-                detail: Detail::Copying {
-                    file: spec.path.clone(),
-                    index: index + 1,
-                    total: files.len(),
-                },
+                detail,
             };
             if let Err(source) = payload.extract(index, &mut writer) {
                 drop(writer);
@@ -415,11 +429,18 @@ impl Transaction {
             writer
                 .flush()
                 .map_err(|source| file_error(FileStep::Extract, &path, source))?;
-            if writer.count != spec.len || <[u8; 32]>::from(writer.hash.finalize()) != spec.sha256 {
+            if writer.count != spec.len
+                || <[u8; 32]>::from(writer.hash.clone().finalize()) != spec.sha256
+            {
                 return Err(Error::Verify {
                     path: spec.path.clone(),
                 });
             }
+            drop(writer);
+            events.emit(Event::FileExtracted {
+                file: spec.path.clone(),
+                len: spec.len,
+            });
             completed += spec.len;
         }
         // Serialize before moving any old file; codec failures must leave the old install intact.
@@ -629,6 +650,9 @@ impl Write for VerifiedWriter<'_> {
         let n = self.inner.write(buf)?;
         self.count += n as u64;
         self.hash.update(&buf[..n]);
+        if let Detail::Copying { done, .. } = &mut self.detail {
+            *done = self.count;
+        }
         self.events.emit(Event::Progress {
             step: StepKind::CopyFiles,
             done: self.completed + self.count,

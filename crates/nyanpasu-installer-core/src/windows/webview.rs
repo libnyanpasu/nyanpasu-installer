@@ -1,26 +1,37 @@
-use super::{WindowsCommands, WindowsRegistry, pc, wide};
+use super::{WindowsCommands, WindowsRegistry};
 use crate::{
     detect::{Hive, Registry, Value},
+    download::Download,
+    events::{DependencyKind, Events},
     model::WebViewMode,
     payload::Auxiliary,
     plugins::WebView,
 };
-use std::{fs, io};
-use windows::{
-    Win32::System::Com::{IBindStatusCallback, Urlmon::URLDownloadToFileW},
-    core::{IUnknown, w},
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
 };
 /// A separate bounded payload reader supplies the embedded prerequisite before staging.
 pub struct WindowsWebView {
     auxiliary: Box<dyn Auxiliary>,
+    directory: Option<tempfile::TempDir>,
+    download: Box<dyn Download>,
 }
 impl WindowsWebView {
     pub fn new(auxiliary: Box<dyn Auxiliary>) -> Self {
-        Self { auxiliary }
+        Self::with_download(auxiliary, Box::new(super::download::WindowsDownload))
+    }
+    /// Override acquisition without making network calls in adapter tests.
+    pub fn with_download(auxiliary: Box<dyn Auxiliary>, download: Box<dyn Download>) -> Self {
+        Self {
+            auxiliary,
+            download,
+            directory: None,
+        }
     }
 }
 impl WebView for WindowsWebView {
-    fn installed(&mut self) -> io::Result<bool> {
+    fn installed(&mut self) -> io::Result<Option<String>> {
         // Microsoft distribution guidance; 0.0.0.0 is not an installed runtime.
         let key = r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
         for hive in [Hive::LocalMachine32, Hive::LocalMachine, Hive::CurrentUser] {
@@ -29,16 +40,12 @@ impl WebView for WindowsWebView {
                 && !version.is_empty()
                 && version != "0.0.0.0"
             {
-                return Ok(true);
+                return Ok(Some(version.clone()));
             }
         }
-        Ok(false)
+        Ok(None)
     }
-    fn install(&mut self, mode: &WebViewMode) -> io::Result<()> {
-        use crate::plugins::{Commands, RunAs};
-        if *mode == WebViewMode::Fixed {
-            return Ok(());
-        }
+    fn obtain(&mut self, mode: &WebViewMode, events: &mut dyn Events) -> io::Result<PathBuf> {
         let dir = tempfile::Builder::new()
             .prefix("nyanpasu-webview-")
             .tempdir()?;
@@ -51,19 +58,20 @@ impl WebView for WindowsWebView {
                     .ok_or_else(|| io::Error::other("missing WebView2 bootstrapper"))?;
                 fs::write(&path, bytes)?;
             }
-            WebViewMode::Download => unsafe {
-                URLDownloadToFileW(
-                    None::<&IUnknown>,
-                    w!("https://go.microsoft.com/fwlink/p/?LinkId=2124703"),
-                    pc(&wide(&path)),
-                    0,
-                    None::<&IBindStatusCallback>,
-                )
-            }
-            .map_err(io::Error::other)?,
+            WebViewMode::Download => self.download.download(
+                "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+                &path,
+                DependencyKind::WebView2,
+                events,
+            )?,
             WebViewMode::Fixed => unreachable!(),
         }
-        let code = WindowsCommands.run(&path, &["/silent", "/install"], RunAs::Current)?;
+        self.directory = Some(dir);
+        Ok(path)
+    }
+    fn install(&mut self, path: &Path) -> io::Result<()> {
+        use crate::plugins::{Commands, RunAs};
+        let code = WindowsCommands.run(path, &["/silent", "/install"], RunAs::Current)?;
         if code != 0 {
             return Err(io::Error::other(format!(
                 "WebView2 bootstrapper exited with {code}"

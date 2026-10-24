@@ -54,7 +54,7 @@ thread. Rejected actions return a typed `session::Error` and do not start effect
 
 Render `screen`, `primary_action`, `choices`, `actions`, `scopes`, `maintenance_choices`,
 `location_locked`, `directory_unwritable`, `has_license`/`license_text`,
-`existing_version`/`relation`, `steps`, `progress`, `detail`, `pending_prompt`,
+`existing_version`/`relation`, `steps`, `dependencies`, `progress`, `detail`, `pending_prompt`,
 `failure`, `log_lines`, and `log_path` directly. `ready`, `busy`, `can_cancel`,
 `can_finish`, `can_close`, `should_close`, and `exit_code` are already evaluated.
 Product identity is in `snapshot.product`. Types are re-exported at the crate root;
@@ -70,9 +70,9 @@ Prompts block the worker while the session remains responsive. Cancel releases a
 pending prompt and rolls back before commit; after commit cancellation is disabled.
 Dropping the last client cancels outstanding work and lets the worker unwind.
 
-Only progress updates are coalesced: the latest value is published at intervals
+Only Progress and dependency Downloading updates are coalesced: the latest value is published at intervals
 of at least 17 ms (under 60 Hz). Structural updates and terminal results are
-immediate; terminal results flush remaining progress. All UI text is translated
+immediate; each flushes remaining progress before applying the new event. All UI text is translated
 by the frontend from typed values. Log entries carry typed events; technical
 errors remain diagnostic strings. The log appends to
 `%TEMP%/<product>-installer.log`, sanitizing filename-invalid characters.
@@ -179,3 +179,14 @@ shortcuts, Run values, protocols, services, or process termination are exercised
 Run fmt/check, strict clippy, and tests for core, format, bundler. The Windows-host
 nightly Linux cross-check encountered an upstream rustc ICE in bumpalo; the same
 three-crate Linux check passes under WSL with a separate /tmp target directory.
+
+
+Card J exposes one Dependencies step and a separate `Snapshot::dependencies` list
+of its children (kind, state, optional required version). Plugins retain detection,
+continue/abort and reboot policy. The frontend only translates and maps these values.
+Per-file `Detail::Copying::done/len` is independent of overall Progress bytes.
+FileStarted/FileExtracted and DownloadStarted/Downloaded are explicit operation
+boundaries; successful finals survive coalescing. `log_lines` holds at most one
+replaceable progress entry, while `Log::append` never receives chunk progress.
+The shared Download port supports fake streams and an injectable Windows transport;
+its WinINet adapter must be tested only in Sandbox.

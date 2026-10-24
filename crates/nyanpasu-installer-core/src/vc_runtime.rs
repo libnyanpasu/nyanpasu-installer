@@ -3,7 +3,7 @@ use crate::{
     cli::UiMode,
     detect::{Hive, Registry, Value},
     engine::{Context, Phase, Plan, Plugin, PluginError},
-    events::{Answer, Detail, Event, Prompt, StepKind},
+    events::{Answer, DependencyKind, DependencyState, Event, Events, Prompt},
     system_state::{BatchOutcome, Task, TaskContext},
 };
 use nyanpasu_installer_format::vc_runtime::{Architecture, VcRedistMode, Version};
@@ -14,7 +14,12 @@ use std::{
 
 /// Keeps the acquired file alive until the worker drops the adapter.
 pub trait Runtime: Send {
-    fn obtain(&mut self, mode: VcRedistMode, architecture: Architecture) -> io::Result<PathBuf>;
+    fn obtain(
+        &mut self,
+        mode: VcRedistMode,
+        architecture: Architecture,
+        events: &mut dyn Events,
+    ) -> io::Result<PathBuf>;
     fn verify(&mut self, path: &Path) -> io::Result<()>;
 }
 
@@ -95,6 +100,13 @@ impl Plugin for VcRuntime {
                 outcome,
             })
         };
+        let state = |cx: &mut Context<'_>, state| {
+            cx.events.emit(Event::Dependency {
+                kind: DependencyKind::VcRuntime,
+                state,
+            })
+        };
+        state(cx, DependencyState::Checking);
         let result = (|| -> Result<(), Error> {
             let before = detect(cx.registry, requirement.architecture)
                 .map_err(|e| operation(Operation::Detect, e))?;
@@ -103,15 +115,15 @@ impl Plugin for VcRuntime {
                 format!("detected={before:?}; minimum={}", requirement.minimum),
             );
             if before.is_some_and(|v| v >= requirement.minimum) {
+                state(
+                    cx,
+                    DependencyState::Satisfied {
+                        version: before.map(|v| v.to_string()),
+                    },
+                );
                 log(cx, "skipped: installed runtime satisfies minimum".into());
                 return Ok(());
             }
-            cx.events.emit(Event::Progress {
-                step: StepKind::VcRuntime,
-                done: 0,
-                total: 0,
-                detail: Detail::InstallingVcRuntime,
-            });
             log(
                 cx,
                 format!(
@@ -122,11 +134,13 @@ impl Plugin for VcRuntime {
             );
             let path = cx
                 .vc_runtime
-                .obtain(mode, requirement.architecture)
+                .obtain(mode, requirement.architecture, cx.events)
                 .map_err(|e| operation(Operation::Obtain, e))?;
+            state(cx, DependencyState::Verifying);
             cx.vc_runtime
                 .verify(&path)
                 .map_err(|e| operation(Operation::VerifyMicrosoft, e))?;
+            state(cx, DependencyState::Installing);
             let task = Task::InstallVcRuntime { executable: path };
             let batch = cx
                 .commands
@@ -167,9 +181,16 @@ impl Plugin for VcRuntime {
             if !after.is_some_and(|v| v >= requirement.minimum) {
                 return Err(Error::StillMissing);
             }
+            state(
+                cx,
+                DependencyState::Installed {
+                    version: after.map(|v| v.to_string()),
+                },
+            );
             Ok(())
         })();
         if let Err(error) = result {
+            state(cx, DependencyState::Failed);
             cx.events.emit(Event::Warning {
                 phase,
                 plugin: self.name(),
@@ -180,6 +201,7 @@ impl Plugin for VcRuntime {
             {
                 return Err(Box::new(Error::Cancelled));
             }
+            state(cx, DependencyState::Continued);
             log(
                 cx,
                 "continuing without required VC++ runtime; some cores and service may not start"

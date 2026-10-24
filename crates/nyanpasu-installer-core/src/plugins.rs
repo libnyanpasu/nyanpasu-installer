@@ -14,7 +14,7 @@ use std::{
 use crate::{
     cli::UiMode,
     engine::{Context, Phase, Plan, Plugin, PluginError},
-    events::{Answer, Detail, Event, Prompt, StepKind},
+    events::{Answer, Detail, Event, Events, Prompt, StepKind},
     model::{Scope, WebViewMode},
 };
 
@@ -75,8 +75,9 @@ pub trait Folders: Send {
 /// Runtime dependency adapter. Installation waits for bootstrapper completion and
 /// returns an error for failed exit codes; detection handles the three registry views.
 pub trait WebView: Send {
-    fn installed(&mut self) -> io::Result<bool>;
-    fn install(&mut self, mode: &WebViewMode) -> io::Result<()>;
+    fn installed(&mut self) -> io::Result<Option<String>>;
+    fn obtain(&mut self, mode: &WebViewMode, events: &mut dyn Events) -> io::Result<PathBuf>;
+    fn install(&mut self, path: &Path) -> io::Result<()>;
 }
 
 /// Standard plugin registration order; all product-specific values come from Plan.
@@ -528,22 +529,51 @@ pub mod webview {
             if phase != Phase::BeforeInstall || plan.update || *mode == WebViewMode::Fixed {
                 return Ok(());
             }
-            if !cx
-                .webview
-                .installed()
-                .map_err(|source| Error::Detect { source })?
-            {
-                cx.events.emit(Event::Progress {
-                    step: StepKind::WebView2,
-                    done: 0,
-                    total: 0,
-                    detail: Detail::None,
-                });
-                cx.webview.install(mode).map_err(|source| Error::Install {
-                    mode: mode.clone(),
-                    source,
-                })?;
+            use crate::events::{DependencyKind, DependencyState};
+            let state = |cx: &mut Context<'_>, state| {
+                cx.events.emit(Event::Dependency {
+                    kind: DependencyKind::WebView2,
+                    state,
+                })
+            };
+            state(cx, DependencyState::Checking);
+            let result = (|| -> Result<(), Error> {
+                if let Some(version) = cx
+                    .webview
+                    .installed()
+                    .map_err(|source| Error::Detect { source })?
+                {
+                    state(
+                        cx,
+                        DependencyState::Satisfied {
+                            version: Some(version),
+                        },
+                    );
+                } else {
+                    let path =
+                        cx.webview
+                            .obtain(mode, cx.events)
+                            .map_err(|source| Error::Install {
+                                mode: mode.clone(),
+                                source,
+                            })?;
+                    state(cx, DependencyState::Installing);
+                    cx.webview.install(&path).map_err(|source| Error::Install {
+                        mode: mode.clone(),
+                        source,
+                    })?;
+                    let version = cx
+                        .webview
+                        .installed()
+                        .map_err(|source| Error::Detect { source })?;
+                    state(cx, DependencyState::Installed { version });
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                state(cx, DependencyState::Failed);
             }
+            result?;
             Ok(())
         }
     }

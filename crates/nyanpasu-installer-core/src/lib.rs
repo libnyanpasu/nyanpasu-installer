@@ -21,7 +21,9 @@ pub mod windows;
 
 pub use detect::VersionRelation;
 pub use engine::Phase;
-pub use events::{Answer, Detail, Event, Prompt, StepKind};
+pub use events::{
+    Answer, Dependency, DependencyKind, DependencyState, Detail, Event, Prompt, StepKind,
+};
 pub use model::{Choices, Maintenance, Scope};
 pub use session::{Failure, LogLine, PendingPrompt, PrimaryAction, Step, StepState, Update};
 pub use wizard::{Action, FailureKind, Screen};
@@ -29,3 +31,5 @@ pub use wizard::{Action, FailureKind, Screen};
 pub mod system_state;
 
 pub mod vc_runtime;
+
+pub mod download;

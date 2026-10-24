@@ -93,7 +93,7 @@
 - **会话状态归 core 所有**：当前页面（`Screen`）、各页选择（范围、目录、维护方式、快捷方式、是否删除数据、是否完成后启动）、进度、待回答的提问、结果。页面流转规则（有已有安装才显示维护页、`/P` 直接进入进度、同版本时“卸载”改变主按钮语义、降级受 `allowDowngrades` 约束等）是产品逻辑，放在 core 的 `Wizard` 里，用纯值单元测试；前端不重复这些判断。
 - **门面是领域操作，不是消息总线**：`InstallerClient` 提供 `select_scope`、`set_install_dir`、`choose_maintenance`、`next`、`back`、`start`、`answer`、`set_language`、`finish` 等方法，以及 `subscribe() -> Receiver<Update>` 和 `snapshot()`。不暴露内部通道、引擎或 port。
 - **快照是可直接渲染的视图模型**：每次状态变化发布一个带递增 revision 的完整 `Snapshot`；前端只需“收到就渲染”，可丢弃过期 revision。进度更新按时间合并（不超过约 60 次/秒，与 benchmark 一致）。
-- **文案在前端本地化**：core 只发类型化的值——步骤种类（`StepKind::StopApps` 等）、进度细节（`Detail::Copying { file, index, total }`）、提问种类（`Prompt::ProcessesRunning { names }`）、失败种类加英文技术细节。前端负责翻译，因此 core 不依赖任何 i18n 设施。
+- **文案在前端本地化**：core 只发类型化的值——步骤种类（`StepKind::StopApps` 等）、进度细节（`Detail::Copying { file, index, total, done, len }`）、提问种类（`Prompt::ProcessesRunning { names }`）、失败种类加英文技术细节。前端负责翻译，因此 core 不依赖任何 i18n 设施。
 - **无界面不是前端的特例**：`/S` 由组合根直接驱动 `Session` 直到完成；提问的默认答案（`/P`、`/S` 下结束进程等）由 core 的策略给出，前端永远看不到这些提问。
 - **前端专属能力留在前端**：文件夹选择框、窗口、DPI、深色模式、翻译选择属于前端包；core 只接收选择结果（例如 `set_install_dir(path)`）。
 - 引擎内部：`Plan`（纯数据：模式、范围、目录、旗标、已有安装）→ 生命周期按阶段调用插件链（§4）→ 内置步骤（文件事务、注册表、快捷方式、WebView2）→ ports（Fs / Registry / Processes / Shell / Elevation / Prompter）。所有基础设施在 port 之后，引擎和内置插件可以用假实现做单元测试（[testing.md](https://github.com/libnyanpasu/clash-nyanpasu/blob/2d988c696/docs/development/testing.md)）。
@@ -231,13 +231,48 @@ pub trait Plugin {
 - bundler 用 `object` 解析每个 **InstalledFile** PE（包括资源目录中的 DLL 与生成的卸载器），匹配不区分大小写的 `vcruntime140*.dll`、`msvcp140*.dll`、`concrt140.dll`、`vcomp140.dll` 导入。最低版本取所有匹配文件的 `14.<MinorLinkerVersion>.0.0` 最大值，架构取目标 triple；非 PE 不参与，损坏的 PE 拒绝打包。已发布 rc.2 的 x64 载荷导出最低 `14.51.0.0`。
 - manifest 增加可选 `VcRuntimeRequirement { minimum: Version, architecture }` 与来源；四段版本按数字比较，接受 `major.minor[.build[.revision]]`。载荷/locator 格式由 3 升为 **4**，旧布局拒绝；卸载 record JSON 保持 2，运行库不属于卸载文件。
 - `[vc-runtime] minimum` 仅允许提高已检测的依赖下限，降低时报错；未检测到导入时不会凭空创建依赖。`skip = true` 显式禁用。没有依赖时不带 redist、不联网、不提权。
-- 完整安装器 CI 传 `--vc-redist embed=<vc_redist.<arch>.exe>`，文件是辅助条目 `VcRedist`，只在临时目录展开。updater 传 `--vc-redist download`，通过与 WebView2 相同的 `URLDownloadToFileW` 获取；发现依赖却没有提供来源时打包报错，避免默默生成不可离线使用的完整安装器。bundler 不联网。
+- 完整安装器 CI 传 `--vc-redist embed=<vc_redist.<arch>.exe>`，文件是辅助条目 `VcRedist`，只在临时目录展开。updater 传 `--vc-redist download`，通过与 WebView2 共享的 WinINet 流式下载 port 获取；发现依赖却没有提供来源时打包报错，避免默默生成不可离线使用的完整安装器。bundler 不联网。
 - 来源：[Microsoft Learn：Latest supported Visual C++ Redistributable downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)。永久 v14 链接为 `https://aka.ms/vc14/vc_redist.x64.exe`、`https://aka.ms/vc14/vc_redist.arm64.exe`。2026-10-24 主机 `curl -I -L` 验证两个链接均经 `/vs/18/release/` 重定向到 `download.visualstudio.microsoft.com` 并返回 **200**；不把当前具体版本 URL 固化。Microsoft 要求 redistributable 版本不低于构建工具版本。
 - 检测 HKLM **32 位视图** `SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\<x64|arm64>`：`Installed=1`，读取 DWORD `Major/Minor/Bld/Rbld`，缺失或非法值报告错误。移植 `nyanpasu-windows-dependencies/src/dependency.rs::visual_cpp_runtime` 的逻辑，避免该 crate 的 Windows 0.100 / WinRT 依赖进入静态 CRT stub；本工程沿用 Windows 0.62。
 - 安装和 `/UPDATE` 都检测；足够新则记录版本并跳过。缺失/过旧时先验证 WinVerifyTrust Authenticode 信任及已验证签署证书的组织字段严格等于 **Microsoft Corporation**，然后通过自己的 `InstallVcRuntime` 提权任务运行 `/install /quiet /norestart`。未提权只请求一次自提权；已提权在进程内执行，不让 redist 自行触发第二次 UAC。提权端再次验证并保持只允许读共享的文件句柄直到子进程结束，防止验证后替换文件。
 - 为离线 embed 验签使用缓存证书链、不联网获取吊销信息；仍校验文件签名、证书信任链及时间戳。无法建立信任时不执行，走同一失败策略。运行库安装可能耗时数分钟，不复用服务命令的 30 秒超时。
 - `0`、`3010`、`1638` 是成功状态；`3010` 发出 `RebootRequired` 并记录到 snapshot/log，完成页显示六语言重启建议。尝试安装后重新检测并记录版本；成功退出但版本仍不满足也警告。
-- 下载、签名、提权拒绝、异常退出等失败：交互模式询问“是否在没有 Visual C++ 运行库的情况下继续？部分内核和服务可能无法启动”；拒绝则中止。`/P`、`/S` 记录具体原因并继续（主程序本身不依赖此运行库）。进度使用 typed `VcRuntime` step / `InstallingVcRuntime` detail，页面流与策略留在 core；六语言翻译在 Slint。
+- 下载、签名、提权拒绝、异常退出等失败：交互模式询问“是否在没有 Visual C++ 运行库的情况下继续？部分内核和服务可能无法启动”；拒绝则中止。`/P`、`/S` 记录具体原因并继续（主程序本身不依赖此运行库）。进度使用 typed `Dependencies` 父步骤和 `DependencyState` 子步骤，页面流与策略留在 core；六语言翻译在 Slint。
+
+### 6.3.2 依赖检查与终端式进度（Card J）
+
+`Snapshot::dependencies: Vec<Dependency>` 是 `StepKind::Dependencies` 的子步骤，
+每项包含 `DependencyKind`、`DependencyState` 和可选 `required` 最低版本。
+种类通过 strum `EnumIter` 枚举；顺序与 BeforeInstall 插件一致。
+父步骤仅在当前计划包含依赖时出现，并位于 StopApps 之前：VC++ 同时检查安装和更新；
+Evergreen 仅检查非更新安装；Fixed 与卸载均不增加 WebView2 子步骤。
+检测、失败询问、静默继续和重启策略仍由 core 决定。
+`Checking`、`Satisfied`（实际版本）、`Downloading`（原始字节与可选总量）、
+`Verifying`、`Installing`、`Installed`（再次检测）、`Failed`、`Continued`
+都通过 `Event::Dependency` 发布。失败后继续将子步骤置为 Continued，父步骤可正常完成；
+中止则父步骤失败。WebView2 port 的检测结果改为可选版本，获取与执行分离。
+
+两种依赖共用 `Download` port 和一个 WinINet 实现：Content-Length 可缺失，
+按块检查取消，校验已知长度并刷新输出后发出显式 Downloaded。
+Runtime/WebView ports 与可注入的 downloader 让插件测试完全使用假实现。
+
+提取时 `Detail::Copying` 同时携带当前文件 done/len 与索引；
+外层 Progress 的 done/total 仍是整体字节数。每个文件有 FileStarted，
+只有长度、SHA-256 校验和输出刷新成功才产生 FileExtracted。
+下载有 DownloadStarted/Downloaded。完成事件不能由最后一个进度 tick 推断。
+Session 合并同一步骤的 Progress 和 Downloading（17 ms）；步骤首次 Running 立即应用并记录 StepStarted（前端使用步骤标签），WaitingForApp 保留为实时行；结构事件先刷新待处理进度，
+再立即应用并发布，因此完成后不会复活旧的实时行。
+`log_lines` 最多保留一条实时行，FileStarted/DownloadStarted 即为实时行，每次进度替换，成功时由完成行取代；
+磁盘 `Log::append` 仅收起始、完成、依赖阶段和诊断事件，不收逐块 tick。
+磁盘保留原始 typed 诊断格式；GUI 的日志、步骤和进度细节由同一快照本地化。
+
+Slint 将依赖缩进显示为复用的无全局依赖 StepItem；下载子项显示简短百分比，
+进度条下方与详细日志显示完整的字节进度。TextEdit 在原本位于底部时跟随新增文本，
+用户向上滚动后保持位置；保留只读选择与复制功能。
+六语言共享纯 Rust 数字格式函数，不增加依赖：单位由总量决定（未知则由当前量决定），
+小于 1024 用整数 B，之后依次 KiB/MiB/GiB、保留一位小数，两个量共用单位。
+百分比向下取整，只有 done == total 才显示 100%。俄语使用 U+00A0 分组与逗号小数点，
+其他五种语言使用逗号分组与点小数点；字节整数也分组。
 
 ### 6.4 命令行
 

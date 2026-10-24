@@ -14,7 +14,10 @@ fn main() {
                 Ok(Option::None)
             }
         }
-        let installed = WindowsWebView::new(Box::new(None)).installed().unwrap();
+        let installed = WindowsWebView::new(Box::new(None))
+            .installed()
+            .unwrap()
+            .is_some();
         println!("{}", serde_json::json!({"installed": installed}));
     }
     #[cfg(not(windows))]

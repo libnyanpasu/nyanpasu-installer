@@ -1,13 +1,31 @@
 export global Texts {
+    out property <string> dependencies: @tr("Check dependencies");
+    out property <string> vc-name: @tr("Visual C++ runtime");
+    out property <string> webview-name: @tr("WebView2 Evergreen");
+    out property <string> pending: @tr("pending");
+    out property <string> checking: @tr("checking…");
+    out property <string> verifying: @tr("verifying signature…");
+    out property <string> installing: @tr("installing…");
+    out property <string> dependency-failed: @tr("failed");
+    out property <string> continued: @tr("continued without it");
+    public function found(a: string) -> string { return @tr("found {}", a); }
+    public function required(a: string, b: string) -> string { return @tr("{} (required ≥ {})", a, b); }
+    public function installed(a: string) -> string { return @tr("installed {}", a); }
+    public function extract-start(a: string) -> string { return @tr("Extracting {}", a); }
+    public function download-start(a: string) -> string { return @tr("Downloading {}", a); }
+    public function extracting(file: string, percent: int, done: string, total: string) -> string { return @tr("Extracting {}  {}%  {} of {}", file, percent, done, total); }
+    public function extracted(a: string, b: string) -> string { return @tr("Extracted {} ({})", a, b); }
+    public function downloading(file: string, percent: int, done: string, total: string) -> string { return @tr("Downloading {}  {}%  {} of {}", file, percent, done, total); }
+    public function downloading-unknown(a: string, b: string) -> string { return @tr("Downloading {}  {}", a, b); }
+    public function downloaded(a: string, b: string) -> string { return @tr("Downloaded {} ({})", a, b); }
+
     out property <string> stop-apps: @tr("Stop running programs");
     out property <string> copy-files: @tr("Copy program files");
     out property <string> register: @tr("Register with Windows");
     out property <string> shortcuts: @tr("Create shortcuts");
     out property <string> remove-files: @tr("Remove program files");
     out property <string> rollback: @tr("Restore previous files");
-    out property <string> vc-runtime: @tr("Installing Visual C++ runtime");
     out property <string> restart-recommended: @tr("A restart is recommended to finish installing the Visual C++ runtime.");
-    out property <string> webview: @tr("Install WebView2");
     out property <string> downgrade-denied: @tr("Downgrading is disabled for this installer.");
     out property <string> directory-unwritable: @tr("The installation folder is not writable.");
     out property <string> cancelled: @tr("Setup was cancelled");
@@ -28,9 +46,6 @@ export global Texts {
     out property <string> before-uninstall: @tr("Prepare uninstall");
     out property <string> after-uninstall: @tr("Complete uninstall");
     out property <string> launch: @tr("Launch application");
-    public function copying(file: string, index: int, total: int) -> string {
-        return @tr("Copying {} ({} of {})", file, index, total);
-    }
     public function waiting(name: string) -> string { return @tr("Waiting for {}", name); }
     public function process(name: string) -> string { return @tr("Process: {}", name); }
     public function warning(phase: string, plugin: string, technical: string) -> string {

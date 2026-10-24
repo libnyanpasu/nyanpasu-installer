@@ -36,6 +36,14 @@ export component ProgressPage inherits Rectangle {
             text: ViewState.log-path; wrap: no-wrap; overflow: elide;
         }
         if ViewState.show-log: TextEdit {
+            // Preserve the user's scroll position; follow only from the old bottom.
+            property <length> previous-bottom;
+            changed content-height => {
+                if self.content-y <= self.previous-bottom + 2px {
+                    self.content-y = min(0px, self.visible-height - self.content-height);
+                }
+                self.previous-bottom = min(0px, self.visible-height - self.content-height);
+            }
             text: ViewState.log-text;
             read-only: true;
             font-size: 12px;

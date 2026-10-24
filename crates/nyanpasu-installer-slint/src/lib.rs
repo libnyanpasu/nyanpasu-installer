@@ -7,6 +7,7 @@ mod platform;
 mod render;
 #[cfg(test)]
 mod render_tests;
+mod transfer;
 mod ui {
     slint::include_modules!();
 }

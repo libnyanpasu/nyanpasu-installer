@@ -290,3 +290,60 @@ msgstr "是否在没有 Visual C++ 运行库的情况下继续？部分内核和
 
 msgid "Continue"
 msgstr "继续"
+
+msgid "Check dependencies"
+msgstr "检查依赖"
+
+msgid "Visual C++ runtime"
+msgstr "Visual C++ 运行库"
+
+msgid "WebView2 Evergreen"
+msgstr "WebView2 Evergreen"
+
+msgid "pending"
+msgstr "等待中"
+
+msgid "checking…"
+msgstr "正在检查…"
+
+msgid "verifying signature…"
+msgstr "正在验证签名…"
+
+msgid "installing…"
+msgstr "正在安装…"
+
+msgid "failed"
+msgstr "失败"
+
+msgid "continued without it"
+msgstr "未安装，继续执行"
+
+msgid "found {}"
+msgstr "已找到 {}"
+
+msgid "{} (required ≥ {})"
+msgstr "{}（要求 ≥ {}）"
+
+msgid "installed {}"
+msgstr "已安装 {}"
+
+msgid "Extracting {}"
+msgstr "正在解压 {}"
+
+msgid "Downloading {}"
+msgstr "正在下载 {}"
+
+msgid "Extracting {}  {}%  {} of {}"
+msgstr "正在解压 {}  {}%  已解压 {}，共 {}"
+
+msgid "Extracted {} ({})"
+msgstr "已完成解压 {}（{}）"
+
+msgid "Downloading {}  {}%  {} of {}"
+msgstr "正在下载 {}  {}%  已下载 {}，共 {}"
+
+msgid "Downloading {}  {}"
+msgstr "正在下载 {}  已下载 {}"
+
+msgid "Downloaded {} ({})"
+msgstr "已完成下载 {}（{}）"

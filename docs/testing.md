@@ -399,3 +399,38 @@ it remains covered by fakes pending a UAC-enabled VM. ARM64 download URLs and
 metadata policy are covered, but no ARM64 guest execution was performed. No
 commits, pushes, real-product host execution, host redistributable execution,
 host service commands or host WinINet mutations were performed.
+
+## Card J — dependency children and terminal progress
+
+Workspace checks: fmt, strict Clippy and 106 tests pass; the ignored host matrix
+passes with the release stub. The release stub grows from 8,955,392 to
+8,991,744 bytes (+36,352).
+
+Previews (`target/card-j-before/` → `target/card-j2-after/`): 276 existing PNGs are
+byte-identical, 120 change on purpose and 60 are new (five dependency states × six
+locales × two schemes). New cases render after all existing ones, so they cannot
+shift the shared animation clock of unaffected spinners.
+
+| Group | Images | Reason |
+| --- | ---: | --- |
+| passive-install, passive-uninstall, passiveprogress | 36 | Per-file percentage and byte detail. |
+| progress, progress-prompt, progress-elevation-declined | 36 | Per-file detail, including behind prompts. |
+| progress-log | 12 | Step-start lines, live line, following the log end. |
+| progress-rollback | 12 | The WebView2 step becomes Dependencies; extraction detail. |
+| progress-vc-runtime, progress-vc-runtime-failed | 24 | Dependencies parent with the VC child. |
+
+Sandbox, VC embed input (derived minimum 14.51.0.0/x64, real rc.2 payload):
+
+```powershell
+python crates/nyanpasu-installer-e2e/sandbox/run.py --input target/e2e-sandbox/card-j/embed-input-2 --out target/e2e-sandbox/card-j/run-kill --script production.ps1 --scenario kill
+python crates/nyanpasu-installer-e2e/sandbox/run.py --input target/e2e-sandbox/card-j/embed-input-2 --out target/e2e-sandbox/card-j/run-update --script production.ps1 --scenario update
+```
+
+Both pass. The guest's `Verify-SessionLog` selects the latest session in the
+append-only log and asserts one VC `Checking` and one `Satisfied`/`Installed`
+observation, no `Progress` or `Downloading` chunk lines on disk, and exactly one
+`FileExtracted` per installed path of the record. It runs for the fresh install
+(the runtime is installed: `Installed { version: Some("14.51.36231.0") }`), the
+repeat update (runtime present, skipped) and the rc.1 → rc.2 update. On disk,
+`StepStarted { CopyFiles }` precedes the first `FileStarted` (rerun in
+`target/e2e-sandbox/card-j/run2-kill`).

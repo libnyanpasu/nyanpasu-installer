@@ -5,6 +5,24 @@ $results=[ordered]@{scenario=$Scenario; checks=@(); limitations=@()}
 $watcher=$null
 function Check([bool]$Value,[string]$Name) { if(-not $Value) { throw "FAIL: $Name" }; $results.checks += $Name; Write-Output "PASS: $Name" }
 function Save-Log([string]$Name) { Copy-Item -LiteralPath "$env:TEMP\Clash Nyanpasu-installer.log" -Destination "C:\e2e-output\$Name.log" -ErrorAction SilentlyContinue }
+function Verify-SessionLog {
+    $lines = @(Get-Content "$env:TEMP\Clash Nyanpasu-installer.log")
+    $lastInit = 0
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -eq 'Event(Phase(Init))') { $lastInit = $i }
+    }
+    $session = @($lines[$lastInit..($lines.Count - 1)])
+    $record = Get-Content "$install\install-manifest.json" -Raw | ConvertFrom-Json
+    Check (@($session | Where-Object { $_ -match '^Event\(Dependency \{ kind: VcRuntime, state: Checking' }).Count -eq 1) 'session logs VC dependency checking once'
+    Check (@($session | Where-Object { $_ -match '^Event\(Dependency \{ kind: VcRuntime, state: (Satisfied|Installed)' }).Count -eq 1) 'session logs detected or installed VC version'
+    Check (@($session | Where-Object { $_ -match '^Event\(Progress |state: Downloading \{' }).Count -eq 0) 'disk log contains no per-chunk progress'
+    $finals = @($session | Where-Object { $_ -match '^Event\(FileExtracted ' })
+    Check ($finals.Count -eq $record.installed_paths.Count) 'one extracted final per installed file'
+    foreach ($file in $record.installed_paths) {
+        $pattern = '^Event\(FileExtracted \{ file: "' + [regex]::Escape($file) + '", len: [0-9]+ \}\)$'
+        Check (@($finals | Where-Object { $_ -match $pattern }).Count -eq 1) "extraction final: $file"
+    }
+}
 function Run-Installer([string]$Exe,[string]$Arguments) {
     $p=Start-Process -FilePath $Exe -ArgumentList $Arguments -PassThru
     if(-not $p.WaitForExit(600000)) { throw "Timeout: $Exe $Arguments" }
@@ -86,12 +104,14 @@ try {
         $runtime=Get-ItemProperty $runtimeKey
         Check ($runtime.Installed -eq 1 -and ([Version]("{0}.{1}.{2}.{3}" -f $runtime.Major,$runtime.Minor,$runtime.Bld,$runtime.Rbld)) -ge [Version]'14.51.0.0') 'our installer installs VC++ >= 14.51 on clean Sandbox'
         $runtime | Select-Object Installed,Major,Minor,Bld,Rbld | ConvertTo-Json | Out-File -Encoding utf8 C:\e2e-output\vc-runtime-after.json
+        Verify-SessionLog
         Save-Log 'fresh-installer'
         $freshLog=Get-Content "$env:TEMP\Clash Nyanpasu-installer.log" -Raw
         Check ($freshLog -match 'redistributable exit (0|3010|1638)') 'fresh installer executed verified redistributable'
         $core=Start-Process "$install\clash-rs.exe" -ArgumentList '--version' -PassThru -Wait -RedirectStandardOutput C:\e2e-output\vc-core-stdout.txt -RedirectStandardError C:\e2e-output\vc-core-stderr.txt
         Check ($core.ExitCode -eq 0) 'VC-dependent clash-rs launches successfully'
         Run-Installer $setup "/S /UPDATE /D=$install"
+        Verify-SessionLog
         Save-Log 'runtime-present-installer'
         Check ((Get-Content "$env:TEMP\Clash Nyanpasu-installer.log" -Raw) -match 'skipped: installed runtime satisfies minimum') 'already present runtime is skipped during update'
     }
@@ -143,6 +163,7 @@ try {
         Check (@($relaunched | Where-Object {$_.CommandLine.EndsWith($expectedArgs)}).Count -gt 0) 'updater relaunch arguments preserved'
         Verify-Payload
         Check (Test-Path 'HKCU:\Software\Classes\clash-nyanpasu') 'protocols retained through update'
+        Verify-SessionLog
         Save-Log 'update-installer'
         Check ((Get-Content "$env:TEMP\Clash Nyanpasu-installer.log" -Raw) -match 'skipped: installed runtime satisfies minimum') 'update detects and skips baseline runtime'
         Get-ItemProperty $runtimeKey | Select-Object Installed,Major,Minor,Bld,Rbld | ConvertTo-Json | Out-File -Encoding utf8 C:\e2e-output\vc-runtime-after.json

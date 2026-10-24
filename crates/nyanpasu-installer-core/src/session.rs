@@ -3,7 +3,10 @@ use crate::{
     cli::UiMode,
     detect::{Registry, VersionRelation, compare},
     engine::{Context, Engine, Mode, Plan},
-    events::{Answer, Detail, Event, Events, Prompt, Prompter, StepKind},
+    events::{
+        Answer, Dependency, DependencyKind, DependencyState, Detail, Event, Events, Prompt,
+        Prompter, StepKind,
+    },
     integration::Shell,
     model::{Choices, Maintenance, Scope},
     plugins::{Commands, Folders, Processes, WebView},
@@ -155,6 +158,7 @@ pub struct Snapshot {
     pub existing_version: Option<semver::Version>,
     pub relation: Option<VersionRelation>,
     pub steps: Vec<Step>,
+    pub dependencies: Vec<Dependency>,
     pub progress: f64,
     pub detail: Detail,
     pub pending_prompt: Option<PendingPrompt>,
@@ -396,6 +400,7 @@ fn initial(w: &Wizard, log_path: PathBuf) -> Snapshot {
             .existing()
             .map(|e| compare(&e.version, &w.manifest().product.version)),
         steps: vec![],
+        dependencies: vec![],
         progress: 0.0,
         detail: Detail::None,
         pending_prompt: None,
@@ -489,9 +494,23 @@ impl State {
                 technical: error.to_string(),
             }));
         }
-        self.view.log_lines.push(line);
+        let at = self
+            .view
+            .log_lines
+            .iter()
+            .position(is_live)
+            .unwrap_or(self.view.log_lines.len());
+        if is_live(&line) {
+            self.live(match line {
+                LogLine::Event(event) => event,
+                _ => unreachable!(),
+            });
+        } else {
+            self.view.log_lines.insert(at, line);
+        }
     }
     fn failure(&mut self, failure: Failure) {
+        self.view.log_lines.retain(|line| !is_live(line));
         self.wizard.fail(failure.kind);
         self.log(LogLine::Failure {
             kind: failure.kind,
@@ -593,14 +612,9 @@ impl State {
                         StepKind::Shortcuts,
                     ]
                 };
-                if plan.mode == Mode::Install
-                    && !plan.update
-                    && plan.manifest.plugins.webview != crate::model::WebViewMode::Fixed
-                {
-                    kinds.insert(0, StepKind::WebView2);
-                }
-                if plan.mode == Mode::Install && plan.manifest.plugins.vc_runtime.is_some() {
-                    kinds.insert(0, StepKind::VcRuntime);
+                self.view.dependencies = dependencies(&plan);
+                if !self.view.dependencies.is_empty() {
+                    kinds.insert(0, StepKind::Dependencies);
                 }
                 self.view.steps = kinds
                     .into_iter()
@@ -646,6 +660,14 @@ impl State {
             detail,
         } = &event
         {
+            if !self
+                .view
+                .steps
+                .iter()
+                .any(|s| s.kind == *step && s.state == StepState::Running)
+            {
+                self.log(LogLine::Event(Event::StepStarted { step: *step }));
+            }
             if let Some(current) = self.view.steps.iter_mut().find(|s| s.kind == *step) {
                 current.state = StepState::Running;
             }
@@ -675,15 +697,129 @@ impl State {
                 (completed as f64 + fraction) / self.view.steps.len().max(1) as f64;
             self.view.detail = detail.clone();
         }
-        self.log(LogLine::Event(event));
+        self.live(event);
+    }
+    fn live(&mut self, event: Event) {
+        self.view.log_lines.retain(|line| !is_live(line));
+        let line = LogLine::Event(event);
+        if is_live(&line) {
+            self.view.log_lines.push(line);
+        }
+    }
+
+    fn flush_progress(&mut self) {
+        if let Some(event) = self.progress.pending.take() {
+            self.apply_update(event);
+        }
+    }
+    fn apply_update(&mut self, event: Event) {
+        if let Event::Dependency { kind, state } = &event {
+            if let Some(child) = self.view.dependencies.iter_mut().find(|d| d.kind == *kind) {
+                child.state = state.clone();
+            }
+            if self
+                .view
+                .steps
+                .iter()
+                .any(|s| s.kind == StepKind::Dependencies && s.state == StepState::Pending)
+            {
+                self.log(LogLine::Event(Event::StepStarted {
+                    step: StepKind::Dependencies,
+                }));
+            }
+            if let Some(parent) = self
+                .view
+                .steps
+                .iter_mut()
+                .find(|s| s.kind == StepKind::Dependencies)
+            {
+                parent.state = if self
+                    .view
+                    .dependencies
+                    .iter()
+                    .any(|d| d.state == DependencyState::Failed)
+                {
+                    StepState::Failed
+                } else if self.view.dependencies.iter().all(|d| d.state.terminal()) {
+                    StepState::Complete
+                } else {
+                    StepState::Running
+                };
+            }
+            self.view.detail = Detail::Dependency {
+                kind: *kind,
+                state: state.clone(),
+            };
+            let complete = self
+                .view
+                .steps
+                .iter()
+                .filter(|s| s.state == StepState::Complete)
+                .count();
+            let fraction = self
+                .view
+                .dependencies
+                .iter()
+                .map(|d| if d.state.terminal() { 1.0 } else { 0.0 })
+                .sum::<f64>()
+                / self.view.dependencies.len().max(1) as f64;
+            let parent_complete = self
+                .view
+                .steps
+                .iter()
+                .any(|s| s.kind == StepKind::Dependencies && s.state == StepState::Complete);
+            self.view.progress = (complete as f64 + if parent_complete { 0.0 } else { fraction })
+                / self.view.steps.len().max(1) as f64;
+            if matches!(state, DependencyState::Downloading { .. }) {
+                self.live(event);
+            } else {
+                self.view.log_lines.retain(|line| !is_live(line));
+                self.log(LogLine::Event(event));
+            }
+        } else {
+            self.apply_progress(event);
+        }
     }
     fn event(&mut self, event: Event) {
         if event == Event::RebootRequired {
             self.view.reboot_required = true;
         }
-        if matches!(event, Event::Progress { .. }) {
+        // Preserve step boundaries even if the next byte tick arrives within 17 ms.
+        if let Event::Progress { step, .. } = &event
+            && !self
+                .view
+                .steps
+                .iter()
+                .any(|s| s.kind == *step && s.state == StepState::Running)
+        {
+            self.flush_progress();
+            self.apply_update(event);
+            self.publish();
+            return;
+        }
+        if matches!(
+            event,
+            Event::Progress { .. }
+                | Event::Dependency {
+                    state: DependencyState::Downloading { .. },
+                    ..
+                }
+        ) {
             self.progress.pending = Some(event);
         } else {
+            self.flush_progress();
+            if matches!(&event, Event::Dependency { .. }) {
+                self.apply_update(event);
+                self.publish();
+                return;
+            }
+            if matches!(
+                &event,
+                Event::FileExtracted { .. } | Event::Downloaded { .. }
+            ) {
+                self.view.log_lines.retain(|line| !is_live(line));
+                self.view.detail = Detail::None;
+            }
             if matches!(
                 event,
                 Event::Phase(
@@ -725,7 +861,7 @@ impl State {
                 }
                 Ok(Message::Done(job, result)) => {
                     if let Some(event) = self.progress.pending.take() {
-                        self.apply_progress(event);
+                        self.apply_update(event);
                     }
                     self.view.busy = false;
                     self.view.elevating = false;
@@ -782,7 +918,7 @@ impl State {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if let Some(event) = self.progress.take_due(self.clock.now()) {
-                self.apply_progress(event);
+                self.apply_update(event);
                 self.publish();
             }
         }
@@ -919,6 +1055,51 @@ impl ProgressBuffer {
         }
     }
 }
+
+fn is_live(line: &LogLine) -> bool {
+    matches!(
+        line,
+        LogLine::Event(
+            Event::FileStarted { .. }
+                | Event::DownloadStarted { .. }
+                | Event::Progress {
+                    detail: Detail::Copying { .. } | Detail::WaitingForApp { .. },
+                    ..
+                }
+                | Event::Dependency {
+                    state: DependencyState::Downloading { .. },
+                    ..
+                }
+        )
+    )
+}
+fn dependencies(plan: &Plan) -> Vec<Dependency> {
+    if plan.mode == Mode::Uninstall {
+        return vec![];
+    }
+    DependencyKind::iter()
+        .filter_map(|kind| {
+            let required = match kind {
+                DependencyKind::VcRuntime => Some(Some(
+                    plan.manifest.plugins.vc_runtime?.0.minimum.to_string(),
+                )),
+                DependencyKind::WebView2
+                    if !plan.update
+                        && plan.manifest.plugins.webview != crate::model::WebViewMode::Fixed =>
+                {
+                    Some(None)
+                }
+                DependencyKind::WebView2 => None,
+            }?;
+            Some(Dependency {
+                kind,
+                state: DependencyState::Pending,
+                required,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

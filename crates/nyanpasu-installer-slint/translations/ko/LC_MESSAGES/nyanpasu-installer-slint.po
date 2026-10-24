@@ -290,3 +290,60 @@ msgstr "Visual C++ 런타임 없이 계속하시겠습니까? 일부 코어와 �
 
 msgid "Continue"
 msgstr "계속"
+
+msgid "Check dependencies"
+msgstr "종속성 확인"
+
+msgid "Visual C++ runtime"
+msgstr "Visual C++ 런타임"
+
+msgid "WebView2 Evergreen"
+msgstr "WebView2 Evergreen"
+
+msgid "pending"
+msgstr "대기 중"
+
+msgid "checking…"
+msgstr "확인 중…"
+
+msgid "verifying signature…"
+msgstr "서명 확인 중…"
+
+msgid "installing…"
+msgstr "설치 중…"
+
+msgid "failed"
+msgstr "실패"
+
+msgid "continued without it"
+msgstr "설치하지 않고 계속"
+
+msgid "found {}"
+msgstr "{} 발견"
+
+msgid "{} (required ≥ {})"
+msgstr "{} (필요 버전 ≥ {})"
+
+msgid "installed {}"
+msgstr "{} 설치됨"
+
+msgid "Extracting {}"
+msgstr "{} 압축 해제 중"
+
+msgid "Downloading {}"
+msgstr "{} 다운로드 중"
+
+msgid "Extracting {}  {}%  {} of {}"
+msgstr "{} 압축 해제 중  {}%  {} / {}"
+
+msgid "Extracted {} ({})"
+msgstr "{} 압축 해제 완료 ({})"
+
+msgid "Downloading {}  {}%  {} of {}"
+msgstr "{} 다운로드 중  {}%  {} / {}"
+
+msgid "Downloading {}  {}"
+msgstr "{} 다운로드 중  {}"
+
+msgid "Downloaded {} ({})"
+msgstr "{} 다운로드 완료 ({})"

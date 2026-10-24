@@ -8,6 +8,7 @@ export component StepItem inherits HorizontalLayout {
     in property <Step> step;
     spacing: 10px;
     height: 26px;
+    if root.step.child: Rectangle { width: 18px; }
     Rectangle {
         width: 18px;
         height: 18px;
@@ -39,6 +40,8 @@ export component StepItem inherits HorizontalLayout {
     }
     Text {
         text: root.step.label;
+        overflow: elide;
+        wrap: no-wrap;
         vertical-alignment: center;
         color: root.step.state == StepState.pending ? root.foreground.with-alpha(0.55) : root.foreground;
         font-weight: root.step.state == StepState.active ? 600 : 400;

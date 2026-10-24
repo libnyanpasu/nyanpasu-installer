@@ -6,9 +6,9 @@ use crate::{
     ui::{InstallerWindow, Palette, UpdateWindow},
 };
 use nyanpasu_installer_core::{
-    Action, Choices, Detail, Event, Failure, FailureKind, LogLine, Maintenance, PendingPrompt,
-    Phase, PrimaryAction, Prompt, Scope, Screen, Snapshot, Step, StepKind, StepState,
-    VersionRelation, model::Product,
+    Action, Choices, Dependency, DependencyKind, DependencyState, Detail, Event, Failure,
+    FailureKind, LogLine, Maintenance, PendingPrompt, Phase, PrimaryAction, Prompt, Scope, Screen,
+    Snapshot, Step, StepKind, StepState, VersionRelation, model::Product,
 };
 use slint::{
     ComponentHandle, PhysicalSize, PlatformError,
@@ -79,6 +79,7 @@ fn sample() -> Snapshot {
         existing_version: None,
         relation: None,
         steps: vec![],
+        dependencies: vec![],
         progress: 0.,
         detail: Detail::None,
         pending_prompt: None,
@@ -146,27 +147,34 @@ fn cases() -> Vec<(String, Snapshot)> {
             ];
             s.detail = Detail::Copying {
                 file: "example-core.exe".into(),
+                done: 12641894,
+                len: 28089344,
                 index: 9,
                 total: 21,
             };
             s.existing_version = Some("1.6.1".parse().unwrap());
-            s.log_lines = Phase::iter()
-                .map(|p| LogLine::Event(Event::Phase(p)))
-                .collect();
-            s.log_lines.extend([
-                LogLine::Event(Event::Progress {
-                    step: StepKind::CopyFiles,
-                    done: 9,
-                    total: 21,
-                    detail: s.detail.clone(),
+            s.log_lines = vec![
+                LogLine::Event(Event::Phase(Phase::BeforeInstall)),
+                LogLine::Event(Event::StepStarted {
+                    step: StepKind::StopApps,
                 }),
+                LogLine::Event(Event::StepStarted {
+                    step: StepKind::CopyFiles,
+                }),
+            ];
+            s.log_lines.extend([
                 LogLine::Event(Event::Warning {
                     phase: Phase::StopApp,
                     plugin: "TestPlugin",
                     technical: "sample diagnostic".into(),
                 }),
                 LogLine::Event(Event::UnknownOption("/TEST".into())),
-                LogLine::Completed { exit_code: 0 },
+                LogLine::Event(Event::Progress {
+                    step: StepKind::CopyFiles,
+                    done: 9,
+                    total: 21,
+                    detail: s.detail.clone(),
+                }),
             ]);
         }
         if screen == Screen::Finished {
@@ -254,14 +262,22 @@ fn cases() -> Vec<(String, Snapshot)> {
     cases.push(("progress-elevation-declined".into(), prompt));
     cases.push(("progress-log".into(), progress.clone()));
     let mut vc = progress.clone();
-    vc.detail = Detail::InstallingVcRuntime;
+    vc.detail = Detail::Dependency {
+        kind: DependencyKind::VcRuntime,
+        state: DependencyState::Installing,
+    };
     vc.steps.insert(
         0,
         Step {
-            kind: StepKind::VcRuntime,
+            kind: StepKind::Dependencies,
             state: StepState::Running,
         },
     );
+    vc.dependencies = vec![Dependency {
+        kind: DependencyKind::VcRuntime,
+        state: DependencyState::Installing,
+        required: Some("14.51".into()),
+    }];
     cases.push(("progress-vc-runtime".into(), vc.clone()));
     vc.pending_prompt = Some(PendingPrompt {
         id: 99,
@@ -276,7 +292,7 @@ fn cases() -> Vec<(String, Snapshot)> {
     let mut extra = progress;
     extra.steps = vec![
         Step {
-            kind: StepKind::WebView2,
+            kind: StepKind::Dependencies,
             state: StepState::Complete,
         },
         Step {
@@ -346,6 +362,154 @@ fn cases() -> Vec<(String, Snapshot)> {
     cases.push(("passive-install".into(), passive.clone()));
     passive.choices.maintenance = Maintenance::Uninstall;
     cases.push(("passive-uninstall".into(), passive));
+    let progress = cases
+        .iter()
+        .find(|(name, _)| name == "progress")
+        .unwrap()
+        .1
+        .clone();
+    for (name, vc_state, web_state) in [
+        (
+            "dependencies-checking",
+            DependencyState::Pending,
+            DependencyState::Checking,
+        ),
+        (
+            "dependencies-downloading",
+            DependencyState::Satisfied {
+                version: Some("14.51.36231".into()),
+            },
+            DependencyState::Downloading {
+                done: 4194304,
+                total: Some(10485760),
+            },
+        ),
+        (
+            "dependencies-installing",
+            DependencyState::Installing,
+            DependencyState::Satisfied {
+                version: Some("142.0.3595.90".into()),
+            },
+        ),
+        (
+            "dependencies-copying-log",
+            DependencyState::Satisfied {
+                version: Some("14.51.36231".into()),
+            },
+            DependencyState::Installed {
+                version: Some("142.0.3595.90".into()),
+            },
+        ),
+        (
+            "dependencies-failed",
+            DependencyState::Failed,
+            DependencyState::Satisfied {
+                version: Some("142.0.3595.90".into()),
+            },
+        ),
+    ] {
+        let mut s = progress.clone();
+        s.dependencies = vec![
+            Dependency {
+                kind: DependencyKind::VcRuntime,
+                state: vc_state.clone(),
+                required: Some("14.51".into()),
+            },
+            Dependency {
+                kind: DependencyKind::WebView2,
+                state: web_state.clone(),
+                required: None,
+            },
+        ];
+        let copying = name.ends_with("-log");
+        s.steps.insert(
+            0,
+            Step {
+                kind: StepKind::Dependencies,
+                state: if copying {
+                    StepState::Complete
+                } else if vc_state == DependencyState::Failed {
+                    StepState::Failed
+                } else {
+                    StepState::Running
+                },
+            },
+        );
+        if !copying {
+            for step in s.steps.iter_mut().skip(1) {
+                step.state = StepState::Pending;
+            }
+            let (kind, state) = if matches!(
+                web_state,
+                DependencyState::Checking | DependencyState::Downloading { .. }
+            ) {
+                (DependencyKind::WebView2, web_state.clone())
+            } else {
+                (DependencyKind::VcRuntime, vc_state.clone())
+            };
+            s.detail = Detail::Dependency { kind, state };
+        }
+        s.log_lines = s
+            .dependencies
+            .iter()
+            .map(|d| {
+                LogLine::Event(Event::Dependency {
+                    kind: d.kind,
+                    state: d.state.clone(),
+                })
+            })
+            .collect();
+        if copying {
+            s.log_lines = vec![
+                LogLine::Event(Event::StepStarted {
+                    step: StepKind::Dependencies,
+                }),
+                LogLine::Event(Event::Dependency {
+                    kind: DependencyKind::VcRuntime,
+                    state: vc_state,
+                }),
+                LogLine::Event(Event::Dependency {
+                    kind: DependencyKind::WebView2,
+                    state: DependencyState::Checking,
+                }),
+                LogLine::Event(Event::Downloaded {
+                    kind: DependencyKind::WebView2,
+                    len: 10485760,
+                }),
+                LogLine::Event(Event::Dependency {
+                    kind: DependencyKind::WebView2,
+                    state: DependencyState::Installing,
+                }),
+                LogLine::Event(Event::Dependency {
+                    kind: DependencyKind::WebView2,
+                    state: web_state,
+                }),
+                LogLine::Event(Event::StepStarted {
+                    step: StepKind::CopyFiles,
+                }),
+                LogLine::Event(Event::FileExtracted {
+                    file: "clash.exe".into(),
+                    len: 28089344,
+                }),
+                LogLine::Event(Event::FileExtracted {
+                    file: "config.yaml".into(),
+                    len: 1023,
+                }),
+                LogLine::Event(Event::FileExtracted {
+                    file: "helper.exe".into(),
+                    len: 1264189,
+                }),
+                LogLine::Event(Event::Progress {
+                    step: StepKind::CopyFiles,
+                    done: 12641894,
+                    total: 28089344,
+                    detail: s.detail.clone(),
+                }),
+            ];
+        }
+
+        cases.push((name.into(), s));
+    }
     cases
 }
 fn save(
@@ -388,58 +552,64 @@ fn snapshots_render_in_every_locale_and_scheme() {
         std::fs::create_dir_all(dir).unwrap();
     }
     let cases = cases();
-    for language in Language::iter() {
-        for dark in [false, true] {
-            let scheme = if dark {
-                ColorScheme::Dark
-            } else {
-                ColorScheme::Light
-            };
-            for (name, source) in &cases {
-                let mut s = source.clone();
-                s.choices.language = language.locale().into();
-                let view = if s.screen == Screen::PassiveProgress {
-                    let w = UpdateWindow::new().unwrap();
-                    w.global::<Palette>().set_color_scheme(scheme);
-                    View::Update(w)
+    // Keep existing animation ticks stable when adding preview cases.
+    for dependencies in [false, true] {
+        for language in Language::iter() {
+            for dark in [false, true] {
+                let scheme = if dark {
+                    ColorScheme::Dark
                 } else {
-                    let w = InstallerWindow::new().unwrap();
-                    w.global::<Palette>().set_color_scheme(scheme);
-                    w.global::<crate::ui::ViewState>()
-                        .set_show_log(name.ends_with("-log"));
-                    w.global::<crate::ui::ViewState>()
-                        .set_monospace_font(crate::font::monospace_font().into());
-                    View::Installer(w)
+                    ColorScheme::Light
                 };
-                slint::select_bundled_translation(language.locale()).unwrap();
-                render(&view, &s);
-                let size = if s.screen == Screen::PassiveProgress {
-                    (440, 150)
-                } else {
-                    (640, 480)
-                };
-                view.window()
-                    .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
-                view.window().set_size(PhysicalSize::new(size.0, size.1));
-                save(
-                    preview.as_deref(),
-                    &format!(
-                        "{}-{}-{name}",
-                        language.locale(),
-                        if dark { "dark" } else { "light" }
-                    ),
-                    view.window(),
-                    &clock,
-                    size,
-                );
-                if let View::Installer(w) = &view {
-                    if s.location_locked {
-                        assert!(!w.global::<crate::ui::ViewState>().get_can_scope());
-                        assert!(!w.global::<crate::ui::ViewState>().get_can_directory());
-                    }
-                    if s.directory_unwritable {
-                        assert!(w.global::<crate::ui::ViewState>().get_scope_machine());
-                        assert!(w.global::<crate::ui::ViewState>().get_can_scope());
+                for (name, source) in cases
+                    .iter()
+                    .filter(|(name, _)| name.starts_with("dependencies-") == dependencies)
+                {
+                    let mut s = source.clone();
+                    s.choices.language = language.locale().into();
+                    let view = if s.screen == Screen::PassiveProgress {
+                        let w = UpdateWindow::new().unwrap();
+                        w.global::<Palette>().set_color_scheme(scheme);
+                        View::Update(w)
+                    } else {
+                        let w = InstallerWindow::new().unwrap();
+                        w.global::<Palette>().set_color_scheme(scheme);
+                        w.global::<crate::ui::ViewState>()
+                            .set_show_log(name.ends_with("-log"));
+                        w.global::<crate::ui::ViewState>()
+                            .set_monospace_font(crate::font::monospace_font().into());
+                        View::Installer(w)
+                    };
+                    slint::select_bundled_translation(language.locale()).unwrap();
+                    render(&view, &s);
+                    let size = if s.screen == Screen::PassiveProgress {
+                        (440, 150)
+                    } else {
+                        (640, 480)
+                    };
+                    view.window()
+                        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+                    view.window().set_size(PhysicalSize::new(size.0, size.1));
+                    save(
+                        preview.as_deref(),
+                        &format!(
+                            "{}-{}-{name}",
+                            language.locale(),
+                            if dark { "dark" } else { "light" }
+                        ),
+                        view.window(),
+                        &clock,
+                        size,
+                    );
+                    if let View::Installer(w) = &view {
+                        if s.location_locked {
+                            assert!(!w.global::<crate::ui::ViewState>().get_can_scope());
+                            assert!(!w.global::<crate::ui::ViewState>().get_can_directory());
+                        }
+                        if s.directory_unwritable {
+                            assert!(w.global::<crate::ui::ViewState>().get_scope_machine());
+                            assert!(w.global::<crate::ui::ViewState>().get_can_scope());
+                        }
                     }
                 }
             }

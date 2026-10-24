@@ -290,3 +290,60 @@ msgstr "Продолжить без среды выполнения Visual C++? 
 
 msgid "Continue"
 msgstr "Продолжить"
+
+msgid "Check dependencies"
+msgstr "Проверка зависимостей"
+
+msgid "Visual C++ runtime"
+msgstr "Среда Visual C++"
+
+msgid "WebView2 Evergreen"
+msgstr "WebView2 Evergreen"
+
+msgid "pending"
+msgstr "ожидание"
+
+msgid "checking…"
+msgstr "проверка…"
+
+msgid "verifying signature…"
+msgstr "проверка подписи…"
+
+msgid "installing…"
+msgstr "установка…"
+
+msgid "failed"
+msgstr "ошибка"
+
+msgid "continued without it"
+msgstr "продолжено без установки"
+
+msgid "found {}"
+msgstr "найдена версия {}"
+
+msgid "{} (required ≥ {})"
+msgstr "{} (требуется ≥ {})"
+
+msgid "installed {}"
+msgstr "установлена версия {}"
+
+msgid "Extracting {}"
+msgstr "Распаковка {}"
+
+msgid "Downloading {}"
+msgstr "Загрузка {}"
+
+msgid "Extracting {}  {}%  {} of {}"
+msgstr "Распаковка {}  {}%  {} из {}"
+
+msgid "Extracted {} ({})"
+msgstr "Распакован {} ({})"
+
+msgid "Downloading {}  {}%  {} of {}"
+msgstr "Загрузка {}  {}%  {} из {}"
+
+msgid "Downloading {}  {}"
+msgstr "Загрузка {}  {}"
+
+msgid "Downloaded {} ({})"
+msgstr "Загружен {} ({})"

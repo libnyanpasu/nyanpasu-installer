@@ -1,6 +1,11 @@
 //! VC++ acquisition and Authenticode verification; execution is only a batch task.
 use super::{pc, wide};
-use crate::{payload::Auxiliary, vc_runtime::Runtime};
+use crate::{
+    download::Download,
+    events::{DependencyKind, Events},
+    payload::Auxiliary,
+    vc_runtime::Runtime,
+};
 use nyanpasu_installer_format::{
     EntryKind,
     vc_runtime::{Architecture, VcRedistMode},
@@ -11,32 +16,39 @@ use std::{
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
 };
-use windows::{
-    Win32::{
-        Foundation::{HANDLE, HWND},
-        Security::{
-            Cryptography::{CERT_NAME_ATTR_TYPE, CertGetNameStringW, szOID_ORGANIZATION_NAME},
-            WinTrust::*,
-        },
-        System::Com::{IBindStatusCallback, Urlmon::URLDownloadToFileW},
+use windows::Win32::{
+    Foundation::{HANDLE, HWND},
+    Security::{
+        Cryptography::{CERT_NAME_ATTR_TYPE, CertGetNameStringW, szOID_ORGANIZATION_NAME},
+        WinTrust::*,
     },
-    core::IUnknown,
 };
 
 pub struct WindowsVcRuntime {
     auxiliary: Box<dyn Auxiliary>,
+    download: Box<dyn Download>,
     directory: Option<tempfile::TempDir>,
 }
 impl WindowsVcRuntime {
     pub fn new(auxiliary: Box<dyn Auxiliary>) -> Self {
+        Self::with_download(auxiliary, Box::new(super::download::WindowsDownload))
+    }
+    /// Override acquisition without making network calls in adapter tests.
+    pub fn with_download(auxiliary: Box<dyn Auxiliary>, download: Box<dyn Download>) -> Self {
         Self {
             auxiliary,
+            download,
             directory: None,
         }
     }
 }
 impl Runtime for WindowsVcRuntime {
-    fn obtain(&mut self, mode: VcRedistMode, architecture: Architecture) -> io::Result<PathBuf> {
+    fn obtain(
+        &mut self,
+        mode: VcRedistMode,
+        architecture: Architecture,
+        events: &mut dyn Events,
+    ) -> io::Result<PathBuf> {
         let dir = tempfile::Builder::new()
             .prefix("nyanpasu-vcredist-")
             .tempdir()?;
@@ -50,16 +62,12 @@ impl Runtime for WindowsVcRuntime {
                     .read(EntryKind::VcRedist)?
                     .ok_or_else(|| io::Error::other("missing embedded VC++ redistributable"))?,
             )?,
-            VcRedistMode::Download => unsafe {
-                URLDownloadToFileW(
-                    None::<&IUnknown>,
-                    pc(&wide(architecture.download_url())),
-                    pc(&wide(&path)),
-                    0,
-                    None::<&IBindStatusCallback>,
-                )
-            }
-            .map_err(io::Error::other)?,
+            VcRedistMode::Download => self.download.download(
+                architecture.download_url(),
+                &path,
+                DependencyKind::VcRuntime,
+                events,
+            )?,
         }
         self.directory = Some(dir);
         Ok(path)
