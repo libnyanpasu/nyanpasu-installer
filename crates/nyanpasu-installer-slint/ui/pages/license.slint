@@ -1,5 +1,5 @@
 import { ViewCallbacks, ViewState } from "../state.slint";
-import { Button, Palette, TextEdit } from "std-widgets.slint";
+import { Button, TextEdit } from "std-widgets.slint";
 import { Footer } from "../widgets/footer.slint";
 
 export component LicensePage inherits Rectangle {
@@ -15,8 +15,6 @@ export component LicensePage inherits Rectangle {
 }
 
 export component LicenseFooter inherits Footer {
-    alternate-background: ViewState.layer-background;
-    border: Palette.border;
     Rectangle { }
     Button {
         text: @tr("Back");

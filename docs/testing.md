@@ -452,3 +452,17 @@ screenshots of the composited screen, `target/e2e-sandbox/card-k/vgpu-{on,off}/`
 
 In no case does the window show the windows behind it. High contrast and builds
 before 22621 keep the opaque background; neither was run here.
+
+## Card L — Windows 11 layering and the welcome illustration
+
+All previews change: the page header and footer sit on the window base and the
+content on a translucent layer, so no preview stays byte-identical to card K. The
+backdrop previews now assert that the base is transparent (alpha 0 in the footer
+corner) and that the content layer is translucent. The welcome page in every locale
+keeps its 640×480 size; the footer spans the window, so the longest button labels
+(ja, ru) fit beside the language box.
+
+On the host (build 26300, test-product setup, active window), the welcome page
+draws Mica in the title bar, the footer and around the illustration, and the
+content layer shows as a lighter band, matching WinUI Gallery's content area.
+

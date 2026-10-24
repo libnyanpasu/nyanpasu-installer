@@ -1,13 +1,6 @@
+// The command bar, drawn on the window base below the content layer.
 export component Footer inherits Rectangle {
-    in property <brush> alternate-background;
-    in property <brush> border;
     height: 60px;
-    background: root.alternate-background;
-    Rectangle {
-        y: 0;
-        height: 1px;
-        background: root.border;
-    }
     HorizontalLayout {
         padding-left: 24px;
         padding-right: 24px;

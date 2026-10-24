@@ -9,20 +9,6 @@ export component WelcomePage inherits Rectangle {
         padding: 32px;
         spacing: 8px;
         alignment: center;
-        HorizontalLayout {
-            alignment: center;
-            Image {
-                // Rendered from the vector logo at its displayed size, so it stays
-                // sharp at every scale factor; the PNG would be resampled.
-                source: @image-url("../logo.svg");
-                image-fit: contain;
-                width: 96px;
-                height: 96px;
-            }
-        }
-        Rectangle {
-            height: 8px;
-        }
         Text {
             text: @tr("Install {}", ViewState.product);
             color: Palette.foreground;
@@ -69,8 +55,6 @@ export component WelcomePage inherits Rectangle {
 }
 
 export component WelcomeFooter inherits Footer {
-    alternate-background: ViewState.layer-background;
-    border: Palette.border;
     ComboBox {
         model: ViewState.languages;
         enabled: ViewState.can-language;

@@ -615,7 +615,8 @@ fn snapshots_render_in_every_locale_and_scheme() {
             }
         }
     }
-    // With Mica, the window lets the backdrop through and footers stay a translucent layer.
+    // With Mica, the base (header, footer) lets the backdrop through and the
+    // content layer tints it.
     // Rendered last so the cases above keep their animation ticks.
     for dark in [false, true] {
         for (name, source) in cases.iter().filter(|(name, _)| {
@@ -655,12 +656,13 @@ fn snapshots_render_in_every_locale_and_scheme() {
             );
             let pixels = view.window().take_snapshot().unwrap();
             let alpha = |x: u32, y: u32| pixels.as_slice()[(y * pixels.width() + x) as usize].a;
-            assert_eq!(alpha(2, size.1 / 2), 0, "window lets Mica through: {name}");
+            let (right, bottom) = (size.0 - 2, size.1 - 2);
+            assert_eq!(alpha(right, bottom), 0, "base lets Mica through: {name}");
             if s.screen != Screen::PassiveProgress {
-                let footer = alpha(2, size.1 - 2);
+                let layer = alpha(right, size.1 / 2);
                 assert!(
-                    0 < footer && footer < 255,
-                    "footer is a translucent layer: {name}"
+                    0 < layer && layer < 255,
+                    "content layer is translucent: {name}"
                 );
             }
         }

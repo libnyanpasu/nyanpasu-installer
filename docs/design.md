@@ -198,7 +198,7 @@ pub trait Plugin {
 | NSIS 功能                                                                                   | 新安装器                                 | 说明                                                                                                              |
 | ------------------------------------------------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | 语言选择器（en / ja / ko / ru / zh-Hans / zh-Hant），选择记在 `HKCU\...\Installer Language` | 保留                                     | Slint `@tr()` + `slint-build` 打包翻译；默认按系统 UI 语言，欢迎页可切换；仍写同一注册表值，卸载器沿用            |
-| 欢迎页 + 侧栏图                                                                             | 保留，重新设计                           | 不再使用 BMP；`/P` 跳过                                                                                           |
+| 欢迎页 + 侧栏图                                                                             | 保留，重新设计                           | 沿用 NSIS 侧栏插画（转为 JPEG，不再使用 BMP）；`/P` 跳过                                                          |
 | 许可证页（GPL-3.0）                                                                         | 保留                                     | 内容由 bundler 从 `licenseFile` 读入载荷                                                                          |
 | 安装范围页（installMode `both`）                                                            | 保留                                     | 选 per-machine 时在进入安装前提权（§8.2）                                                                         |
 | 已安装 / 维护页（同版本：重装或卸载；升级：默认原地更新；降级）                             | 保留，含 Nyanpasu 的“升级默认不卸载”定制 | `/UPDATE` 与 `/P` 不显示；降级遵循 `allowDowngrades`（当前未配置，Tauri 默认为 true），静默降级中止并在控制台输出 |
@@ -208,7 +208,9 @@ pub trait Plugin {
 | 完成页：创建桌面快捷方式、运行应用                                                          | 保留                                     | 运行时以未提权身份启动                                                                                            |
 | WiX/MSI 旧安装检测并先卸载                                                                  | 删除                                     | Windows 早已只发 NSIS，不考虑 MSI 安装                                                                            |
 
-**Mica 背景**：Windows 11 22H2（build 22621）及以上且未开高对比度时，窗口请求系统 Mica 背景（winit `with_system_backdrop(MainWindow)`），窗口底色改为透明、页脚为半透明层；对话框与报错条仍不透明。软件渲染保留 alpha，系统据此合成，不需要 GPU 渲染。更早的系统没有系统背景，透明窗口会直接透出后面的窗口，所以保持不透明底色。关闭“透明效果”、远程/无 vGPU 会话时系统自己画纯色背景（Sandbox 实测）。
+**分层**：按 Windows 11 自带应用与 WinUI Gallery 的做法分两层，颜色取自 WinUI 主题资源（`Common_themeresources_any.xaml`）。底层是窗口底色（`SolidBackgroundFillColorBase`，浅色 `#F3F3F3`、深色 `#202020`），页面标题和底部按钮栏直接画在底层上，标题不再用蓝色渐变横幅；页面内容画在半透明内容层上（`LayerFillColorDefault`，上下各一条 `CardStrokeColorDefault` 描边）。欢迎页左侧放 NSIS 侧栏插画（来自主仓 `backend/tauri/templates/nsis-sidebar.bmp`，按 3 倍缩放转成 750×1437 JPEG，约 123 KiB），在 640×480 的初始尺寸下完整显示、不裁切；按钮栏横跨整个窗口宽度。
+
+**Mica 背景**：Windows 11 22H2（build 22621）及以上且未开高对比度时，窗口请求系统 Mica 背景（winit `with_system_backdrop(MainWindow)`）。这时底层改为透明，标题和按钮栏直接落在 Mica 上，内容层照常半透明叠在上面；对话框与报错条仍不透明。软件渲染保留 alpha，系统据此合成，不需要 GPU 渲染。更早的系统没有系统背景，透明窗口会直接透出后面的窗口，所以保持不透明底色。关闭“透明效果”、远程/无 vGPU 会话时系统自己画纯色背景（Sandbox 实测）。
 
 ### 6.2 系统集成
 

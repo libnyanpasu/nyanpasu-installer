@@ -95,8 +95,6 @@ export component OptionsPage inherits Rectangle {
 }
 
 export component OptionsFooter inherits Footer {
-    alternate-background: ViewState.layer-background;
-    border: Palette.border;
     Button {
         text: @tr("Back");
         enabled: ViewState.can-back;
