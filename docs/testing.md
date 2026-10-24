@@ -466,3 +466,14 @@ On the host (build 26300, test-product setup, active window), the welcome page
 draws Mica in the title bar, the footer and around the illustration, and the
 content layer shows as a lighter band, matching WinUI Gallery's content area.
 
+## Card M — Acrylic before Windows 11 22H2, off when saving power
+
+No Windows 10 or build 22000 machine was available. On the host (build 26300) a
+local, uncommitted override forced the acrylic path: the test-product setup opened
+with the accent applied (footer pixels follow what is behind the window instead of
+the solid base), and its title bar stays the system's because only Mica covers the
+frame. On AC power with no saver, `saving()` is false and the backdrop stays on.
+Not run: switching to battery or toggling energy saver while the window is open,
+the transparency-effects switch, and dragging on 1903+/22000, where the accent
+policy is known to lag.
+

@@ -4,6 +4,8 @@ mod dialog;
 mod font;
 mod language;
 mod platform;
+#[cfg(windows)]
+mod power;
 mod render;
 #[cfg(test)]
 mod render_tests;
@@ -96,8 +98,9 @@ pub fn run(
     }
     // Centres the window once the event loop starts, before winit creates it.
     let opening = Rc::new(Cell::new(None::<Box<dyn FnOnce(&ActiveEventLoop)>>));
-    let backdrop = platform::backdrop_supported();
-    platform::select_backend(backdrop, {
+    let backdrop = platform::backdrop();
+    let mica = backdrop == platform::Backdrop::Mica;
+    platform::select_backend(mica, {
         let opening = opening.clone();
         move |event_loop| {
             if let Some(centre) = opening.take() {
@@ -126,15 +129,31 @@ pub fn run(
         View::Installer(w) => {
             let state = w.global::<ui::ViewState>();
             state.set_monospace_font(font::monospace_font().into());
-            state.set_backdrop(backdrop);
+            state.set_backdrop(mica);
         }
-        View::Update(w) => w.global::<ui::ViewState>().set_backdrop(backdrop),
+        View::Update(w) => w.global::<ui::ViewState>().set_backdrop(mica),
     }
     render(&view, &initial);
     let weak = match &view {
         View::Installer(w) => WeakView::Installer(w.as_weak()),
         View::Update(w) => WeakView::Update(w.as_weak()),
     };
+    // Acrylic follows the power state for as long as the window lives; the
+    // timer runs once the event loop has created the window.
+    #[cfg(windows)]
+    let _power = (backdrop == platform::Backdrop::Acrylic).then(|| {
+        let follow = {
+            let weak = weak.clone();
+            move || {
+                let _ = weak.invoke(|view| follow_power(&view));
+            }
+        };
+        let initial = weak.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let _ = initial.invoke(|view| follow_power(&view));
+        });
+        power::watch(follow)
+    });
     let exit = Arc::new(AtomicI32::new(initial.exit_code.unwrap_or(1)));
     let revision = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
@@ -210,6 +229,26 @@ pub fn run(
         .expect("frontend command thread panicked");
     result.context(EventLoopSnafu)?;
     Ok(exit.load(Ordering::Acquire))
+}
+
+/// Draws acrylic unless the PC saves power; the base stays solid until the
+/// accent is in place, so the window never shows through.
+#[cfg(windows)]
+fn follow_power(view: &View) {
+    let (scheme, state) = match view {
+        View::Installer(w) => (
+            w.global::<ui::Palette>().get_color_scheme(),
+            w.global::<ui::ViewState>(),
+        ),
+        View::Update(w) => (
+            w.global::<ui::Palette>().get_color_scheme(),
+            w.global::<ui::ViewState>(),
+        ),
+    };
+    let on = !power::saving();
+    let dark = scheme == slint::language::ColorScheme::Dark;
+    let applied = platform::set_acrylic(view.window(), on, dark);
+    state.set_backdrop(on && applied);
 }
 
 fn apply_update(view: View, s: Snapshot, revision: &AtomicU64, exit: &AtomicI32) {

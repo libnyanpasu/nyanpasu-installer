@@ -212,6 +212,8 @@ pub trait Plugin {
 
 **Mica 背景**：Windows 11 22H2（build 22621）及以上且未开高对比度时，窗口请求系统 Mica 背景（winit `with_system_backdrop(MainWindow)`）。这时底层改为透明，标题和按钮栏直接落在 Mica 上，内容层照常半透明叠在上面；对话框与报错条仍不透明。软件渲染保留 alpha，系统据此合成，不需要 GPU 渲染。更早的系统没有系统背景，透明窗口会直接透出后面的窗口，所以保持不透明底色。关闭“透明效果”、远程/无 vGPU 会话时系统自己画纯色背景（Sandbox 实测）。
 
+**亚克力背景**：Windows 10 1803（build 17134）到 Windows 11 21H2（build 22000）没有系统 Mica，改用未公开的窗口合成属性（`SetWindowCompositionAttribute` 的 `ACCENT_ENABLE_ACRYLICBLURBEHIND`），底层透明，色调为底色的 80%（深色 `#202020`、浅色 `#F3F3F3`），文字对比度与纯色底一致。这个接口不读“透明效果”开关，所以关闭该开关时安装器自己不开亚克力；高对比度同样不开。亚克力实时模糊，比只采样一次壁纸的 Mica 耗电，因此用电池供电，或开着节电模式（Windows 11 24H2 起叫节能模式，`GetSystemPowerStatus` 用同一个标志报告）时改用纯色底。安装器订阅 `GUID_ACDC_POWER_SOURCE` 与 `GUID_POWER_SAVING_STATUS`（`PowerSettingRegisterNotification` 回调，不建隐藏窗口），插拔电源或切换节能时随时切换；先把亚克力设好再让底层变透明，避免窗口透出背后内容。Mica 不受电源影响：系统在节能模式下会自己改画纯色。已知限制：该接口在 Windows 10 1903 及以上和 Windows 11 22000 上拖动窗口时会卡顿（window-vibrancy 文档记载），本机（build 26300）只能强制走该路径验证效果，无法复现这两个版本的卡顿。
+
 ### 6.2 系统集成
 
 | NSIS 行为                                                                                                                                                                                                                                                      | 新安装器                                                          |

@@ -1,5 +1,5 @@
 //! Software-rendered winit backend, window placement as in clash-nyanpasu's
-//! crash reporter, and the Mica backdrop.
+//! crash reporter, and the Mica or acrylic backdrop.
 
 use i_slint_backend_winit::{
     Backend, CustomApplicationHandler, EventResult, winit::event_loop::ActiveEventLoop,
@@ -8,23 +8,23 @@ use slint::{LogicalSize, PhysicalPosition, PlatformError};
 
 /// Makes the software-rendered winit backend the process's Slint platform.
 /// `on_resumed` runs when the event loop starts, before winit creates the
-/// shown windows. With `backdrop`, windows ask Windows to draw Mica behind
-/// them. Call once, on the main thread, before creating the window.
+/// shown windows. With `mica`, windows ask Windows to draw Mica behind them.
+/// Call once, on the main thread, before creating the window.
 pub(crate) fn select_backend(
-    backdrop: bool,
+    mica: bool,
     on_resumed: impl FnMut(&ActiveEventLoop) + 'static,
 ) -> Result<(), PlatformError> {
     let backend = Backend::builder()
         .with_renderer_name("software")
         .with_window_attributes_hook(move |attributes| {
             #[cfg(windows)]
-            if backdrop {
+            if mica {
                 use i_slint_backend_winit::winit::platform::windows::{
                     BackdropType, WindowAttributesExtWindows,
                 };
                 return attributes.with_system_backdrop(BackdropType::MainWindow);
             }
-            let _ = backdrop;
+            let _ = mica;
             attributes
         })
         .with_custom_application_handler(Box::new(OnResumed(on_resumed)))
@@ -60,15 +60,29 @@ pub(crate) fn centre(window: &slint::Window, size: LogicalSize, event_loop: &Act
     ));
 }
 
-/// Whether Windows draws Mica behind a transparent window. The window shows
-/// through wherever Windows draws no backdrop, so this must be false before
-/// Windows 11 22H2 (build 22621) and in high contrast, which has none.
+/// What Windows draws behind the window's transparent base. The window shows
+/// through wherever Windows draws nothing, so the base turns solid without one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Backdrop {
+    /// High contrast, transparency effects off, or Windows before 1803.
+    None,
+    /// Windows 11 22H2 (build 22621) and later. DWM falls back to a solid
+    /// colour itself, e.g. for an inactive window or with energy saver on.
+    Mica,
+    /// Earlier builds, through the undocumented accent policy. It blurs live,
+    /// so the installer turns it off on battery or with a saver on.
+    Acrylic,
+}
+
 #[cfg(windows)]
-pub(crate) fn backdrop_supported() -> bool {
+pub(crate) fn backdrop() -> Backdrop {
     use windows::{
         Wdk::System::SystemServices::RtlGetVersion,
         Win32::{
-            System::SystemInformation::OSVERSIONINFOW,
+            System::{
+                Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+                SystemInformation::OSVERSIONINFOW,
+            },
             UI::{
                 Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
                 WindowsAndMessaging::{
@@ -76,15 +90,8 @@ pub(crate) fn backdrop_supported() -> bool {
                 },
             },
         },
+        core::w,
     };
-    let mut version = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    // RtlGetVersion reports the real build regardless of the manifest.
-    if unsafe { RtlGetVersion(&mut version) }.is_err() || version.dwBuildNumber < 22621 {
-        return false;
-    }
     let mut contrast = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
@@ -97,10 +104,112 @@ pub(crate) fn backdrop_supported() -> bool {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
     };
-    read.is_ok() && !contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
+    if read.is_err() || contrast.dwFlags.contains(HCF_HIGHCONTRASTON) {
+        return Backdrop::None;
+    }
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // RtlGetVersion reports the real build regardless of the manifest.
+    if unsafe { RtlGetVersion(&mut version) }.is_err() {
+        return Backdrop::None;
+    }
+    if version.dwBuildNumber >= 22621 {
+        return Backdrop::Mica;
+    }
+    // DWM honours this switch for Mica but not for the accent policy.
+    let mut transparency = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    let _ = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(std::ptr::from_mut(&mut transparency).cast()),
+            Some(&mut size),
+        )
+    };
+    if version.dwBuildNumber >= 17134 && transparency != 0 {
+        Backdrop::Acrylic
+    } else {
+        Backdrop::None
+    }
 }
 
 #[cfg(not(windows))]
-pub(crate) fn backdrop_supported() -> bool {
-    false
+pub(crate) fn backdrop() -> Backdrop {
+    Backdrop::None
+}
+
+/// Turns the acrylic accent on or off behind a shown window and reports
+/// whether Windows took it. The tint is the solid base at 80%, so text over
+/// it keeps the solid base's contrast.
+#[cfg(windows)]
+pub(crate) fn set_acrylic(window: &slint::Window, on: bool, dark: bool) -> bool {
+    use i_slint_backend_winit::WinitWindowAccessor;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::{
+        Win32::{
+            Foundation::HWND,
+            System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+        },
+        core::{BOOL, s, w},
+    };
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        // AABBGGRR
+        gradient: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct CompositionData {
+        attribute: u32,
+        data: *mut std::ffi::c_void,
+        size: usize,
+    }
+    type SetWindowCompositionAttribute =
+        unsafe extern "system" fn(HWND, *mut CompositionData) -> BOOL;
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_DISABLED: u32 = 0;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+    // Undocumented, so not in user32's import library.
+    let Some(set) = (unsafe {
+        GetModuleHandleW(w!("user32.dll"))
+            .ok()
+            .and_then(|user32| GetProcAddress(user32, s!("SetWindowCompositionAttribute")))
+    }) else {
+        return false;
+    };
+    let set: SetWindowCompositionAttribute = unsafe { std::mem::transmute(set) };
+    window
+        .with_winit_window(|window| {
+            let Ok(handle) = window.window_handle() else {
+                return false;
+            };
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return false;
+            };
+            let mut policy = AccentPolicy {
+                state: if on {
+                    ACCENT_ENABLE_ACRYLICBLURBEHIND
+                } else {
+                    ACCENT_DISABLED
+                },
+                flags: 2,
+                gradient: if dark { 0xcc20_2020 } else { 0xccf3_f3f3 },
+                animation: 0,
+            };
+            let mut data = CompositionData {
+                attribute: WCA_ACCENT_POLICY,
+                data: std::ptr::from_mut(&mut policy).cast(),
+                size: size_of::<AccentPolicy>(),
+            };
+            unsafe { set(HWND(handle.hwnd.get() as _), &mut data) }.as_bool()
+        })
+        .unwrap_or(false)
 }
