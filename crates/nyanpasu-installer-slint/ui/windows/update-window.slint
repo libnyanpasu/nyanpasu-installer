@@ -6,8 +6,11 @@ import { Dim, SectionTitle } from "../widgets/text.slint";
 export component UpdateWindow inherits Window {
     title: ViewState.uninstalling ? @tr("Uninstalling {}", ViewState.product) : ViewState.from-version == "" ? @tr("Installing {} {}", ViewState.product, ViewState.to-version) : @tr("Updating {}", ViewState.product);
     icon: @image-url("../icon.png");
-    preferred-width: 440px;
-    preferred-height: 150px;
+    // The host reads the opening size to centre the window before it exists.
+    out property <length> opening-width: 440px;
+    out property <length> opening-height: 150px;
+    preferred-width: opening-width;
+    preferred-height: opening-height;
     min-width: 440px;
     min-height: 150px;
     background: Palette.background;
@@ -19,7 +22,10 @@ export component UpdateWindow inherits Window {
         VerticalLayout {
             alignment: start;
             Image {
-                source: @image-url("../icon.png");
+                // Rendered from the vector logo at its displayed size, so it stays
+                // sharp at every scale factor; the PNG would be resampled.
+                source: @image-url("../logo.svg");
+                image-fit: contain;
                 width: 48px;
                 height: 48px;
             }

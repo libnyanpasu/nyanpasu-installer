@@ -12,7 +12,10 @@ export component WelcomePage inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             Image {
-                source: @image-url("../icon.png");
+                // Rendered from the vector logo at its displayed size, so it stays
+                // sharp at every scale factor; the PNG would be resampled.
+                source: @image-url("../logo.svg");
+                image-fit: contain;
                 width: 96px;
                 height: 96px;
             }

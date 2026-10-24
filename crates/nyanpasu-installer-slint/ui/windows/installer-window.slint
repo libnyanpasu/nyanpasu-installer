@@ -15,8 +15,11 @@ import { Prompt } from "../widgets/prompt.slint";
 export component InstallerWindow inherits Window {
     title: @tr("{} Setup", ViewState.product);
     icon: @image-url("../icon.png");
-    preferred-width: 640px;
-    preferred-height: 480px;
+    // The host reads the opening size to centre the window before it exists.
+    out property <length> opening-width: 640px;
+    out property <length> opening-height: 480px;
+    preferred-width: opening-width;
+    preferred-height: opening-height;
     min-width: 640px;
     min-height: 480px;
     background: Palette.background;

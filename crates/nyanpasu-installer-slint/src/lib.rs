@@ -3,6 +3,7 @@
 mod dialog;
 mod font;
 mod language;
+mod platform;
 mod render;
 #[cfg(test)]
 mod render_tests;
@@ -10,6 +11,7 @@ mod ui {
     slint::include_modules!();
 }
 
+use i_slint_backend_winit::winit::event_loop::ActiveEventLoop;
 use language::Language;
 pub use language::system_language;
 use nyanpasu_installer_core::{
@@ -19,6 +21,8 @@ use render::{View, render};
 use slint::ComponentHandle;
 use snafu::{ResultExt, Snafu};
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
@@ -89,19 +93,33 @@ pub fn run(
     if client.snapshot().should_close {
         return Ok(client.snapshot().exit_code.unwrap_or(1));
     }
-    let backend = i_slint_backend_winit::Backend::builder()
-        .with_renderer_name("software")
-        .build()
-        .context(BackendSnafu)?;
-    slint::platform::set_platform(Box::new(backend)).map_err(|e| Error::Backend {
-        source: e.to_string().into(),
-    })?;
+    // Centres the window once the event loop starts, before winit creates it.
+    let opening = Rc::new(Cell::new(None::<Box<dyn FnOnce(&ActiveEventLoop)>>));
+    platform::select_backend({
+        let opening = opening.clone();
+        move |event_loop| {
+            if let Some(centre) = opening.take() {
+                centre(event_loop);
+            }
+        }
+    })
+    .context(BackendSnafu)?;
     let initial = client.snapshot();
     let view = if mode == nyanpasu_installer_core::cli::UiMode::Passive {
         View::Update(ui::UpdateWindow::new().context(WindowSnafu)?)
     } else {
         View::Installer(ui::InstallerWindow::new().context(WindowSnafu)?)
     };
+    opening.set(Some(match &view {
+        View::Installer(w) => centre_on_resume(
+            w,
+            slint::LogicalSize::new(w.get_opening_width(), w.get_opening_height()),
+        ),
+        View::Update(w) => centre_on_resume(
+            w,
+            slint::LogicalSize::new(w.get_opening_width(), w.get_opening_height()),
+        ),
+    }));
     if let View::Installer(w) = &view {
         w.global::<ui::ViewState>()
             .set_monospace_font(font::monospace_font().into());
@@ -379,4 +397,16 @@ fn wire(view: &View, commands: &Commands) {
             }));
         });
     }
+}
+
+fn centre_on_resume<C: ComponentHandle + 'static>(
+    window: &C,
+    size: slint::LogicalSize,
+) -> Box<dyn FnOnce(&ActiveEventLoop)> {
+    let weak = window.as_weak();
+    Box::new(move |event_loop| {
+        if let Some(window) = weak.upgrade() {
+            platform::centre(window.window(), size, event_loop);
+        }
+    })
 }
