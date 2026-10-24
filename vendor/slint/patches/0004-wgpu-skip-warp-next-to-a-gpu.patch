@@ -1,0 +1,60 @@
+diff --git a/wgpu-hal-29.0.4/src/auxil/dxgi/factory.rs b/wgpu-hal-29.0.4/src/auxil/dxgi/factory.rs
+index ac050bc..d4780d8 100644
+--- a/wgpu-hal-29.0.4/src/auxil/dxgi/factory.rs
++++ b/wgpu-hal-29.0.4/src/auxil/dxgi/factory.rs
+@@ -98,15 +98,22 @@ pub fn enumerate_adapters(factory: DxgiFactory) -> Vec<DxgiAdapter> {
+             continue;
+         }
+ 
++        let software = Dxgi::DXGI_ADAPTER_FLAG(unsafe { adapter1.GetDesc1() }.unwrap().Flags as i32)
++            .contains(Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE);
+         if let Ok(adapter4) = adapter1.cast::<Dxgi::IDXGIAdapter4>() {
+-            adapters.push(DxgiAdapter::Adapter4(adapter4));
++            adapters.push((software, DxgiAdapter::Adapter4(adapter4)));
+         } else {
+             let adapter3 = adapter1.cast::<Dxgi::IDXGIAdapter3>().unwrap();
+-            adapters.push(DxgiAdapter::Adapter3(adapter3));
++            adapters.push((software, DxgiAdapter::Adapter3(adapter3)));
+         }
+     }
+ 
+-    adapters
++    // Leave WARP out when there is a GPU: creating a D3D12 device on WARP (as exposing an adapter
++    // does) takes down a Windows Sandbox VM that has a virtual GPU (0x80370106).
++    if adapters.iter().any(|(software, _)| !software) {
++        adapters.retain(|(software, _)| !software);
++    }
++    adapters.into_iter().map(|(_, adapter)| adapter).collect()
+ }
+ 
+ #[derive(Clone, Debug)]
+diff --git a/wgpu-hal-30.0.1/src/auxil/dxgi/factory.rs b/wgpu-hal-30.0.1/src/auxil/dxgi/factory.rs
+index ac050bc..d4780d8 100644
+--- a/wgpu-hal-30.0.1/src/auxil/dxgi/factory.rs
++++ b/wgpu-hal-30.0.1/src/auxil/dxgi/factory.rs
+@@ -98,15 +98,22 @@ pub fn enumerate_adapters(factory: DxgiFactory) -> Vec<DxgiAdapter> {
+             continue;
+         }
+ 
++        let software = Dxgi::DXGI_ADAPTER_FLAG(unsafe { adapter1.GetDesc1() }.unwrap().Flags as i32)
++            .contains(Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE);
+         if let Ok(adapter4) = adapter1.cast::<Dxgi::IDXGIAdapter4>() {
+-            adapters.push(DxgiAdapter::Adapter4(adapter4));
++            adapters.push((software, DxgiAdapter::Adapter4(adapter4)));
+         } else {
+             let adapter3 = adapter1.cast::<Dxgi::IDXGIAdapter3>().unwrap();
+-            adapters.push(DxgiAdapter::Adapter3(adapter3));
++            adapters.push((software, DxgiAdapter::Adapter3(adapter3)));
+         }
+     }
+ 
+-    adapters
++    // Leave WARP out when there is a GPU: creating a D3D12 device on WARP (as exposing an adapter
++    // does) takes down a Windows Sandbox VM that has a virtual GPU (0x80370106).
++    if adapters.iter().any(|(software, _)| !software) {
++        adapters.retain(|(software, _)| !software);
++    }
++    adapters.into_iter().map(|(_, adapter)| adapter).collect()
+ }
+ 
+ #[derive(Clone, Debug)]

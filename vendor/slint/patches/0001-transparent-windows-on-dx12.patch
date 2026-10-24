@@ -1,0 +1,492 @@
+diff --git a/i-slint-backend-winit-1.18.1/Cargo.toml b/i-slint-backend-winit-1.18.1/Cargo.toml
+index 1d49f6f..2e757b8 100644
+--- a/i-slint-backend-winit-1.18.1/Cargo.toml
++++ b/i-slint-backend-winit-1.18.1/Cargo.toml
+@@ -420,4 +420,6 @@ features = [
+     "Win32_UI_HiDpi",
+     "Win32_Graphics_Gdi",
+     "Win32_Graphics_Dwm",
++    "Win32_UI_Shell",
++    "Win32_System_Threading",
+ ]
+diff --git a/i-slint-backend-winit-1.18.1/lib.rs b/i-slint-backend-winit-1.18.1/lib.rs
+index 597a56d..1450e6a 100644
+--- a/i-slint-backend-winit-1.18.1/lib.rs
++++ b/i-slint-backend-winit-1.18.1/lib.rs
+@@ -85,6 +85,13 @@ mod renderer {
+ 
+         fn suspend(&self) -> Result<(), PlatformError>;
+ 
++        // The surface is presented with its alpha honoured, through DirectComposition on Windows,
++        // so the window's redirection bitmap underneath must be cleared.
++        #[allow(dead_code)]
++        fn presentation_may_use_transparency(&self) -> bool {
++            false
++        }
++
+         // The window's transparency changed after the window was created. Renderers that pick
+         // their surface's alpha mode up front have to reconfigure it to match.
+         #[cfg(target_os = "macos")]
+diff --git a/i-slint-backend-winit-1.18.1/renderer/femtovg.rs b/i-slint-backend-winit-1.18.1/renderer/femtovg.rs
+index 77d9a6e..83f932a 100644
+--- a/i-slint-backend-winit-1.18.1/renderer/femtovg.rs
++++ b/i-slint-backend-winit-1.18.1/renderer/femtovg.rs
+@@ -233,6 +233,10 @@ impl WinitCompatibleRenderer for WGPUFemtoVGRenderer {
+         &self.renderer
+     }
+ 
++    fn presentation_may_use_transparency(&self) -> bool {
++        self.renderer.presentation_may_use_transparency()
++    }
++
+     fn suspend(&self) -> Result<(), PlatformError> {
+         self.renderer.clear_graphics_context()
+     }
+diff --git a/i-slint-backend-winit-1.18.1/renderer/skia.rs b/i-slint-backend-winit-1.18.1/renderer/skia.rs
+index 7a4f18a..2cbadf7 100644
+--- a/i-slint-backend-winit-1.18.1/renderer/skia.rs
++++ b/i-slint-backend-winit-1.18.1/renderer/skia.rs
+@@ -162,6 +162,10 @@ impl super::WinitCompatibleRenderer for WinitSkiaRenderer {
+         &self.renderer
+     }
+ 
++    fn presentation_may_use_transparency(&self) -> bool {
++        self.renderer.presentation_may_use_transparency()
++    }
++
+     fn suspend(&self) -> Result<(), PlatformError> {
+         self.renderer.set_pre_present_callback(None);
+         self.renderer.suspend()
+diff --git a/i-slint-backend-winit-1.18.1/renderer/vello.rs b/i-slint-backend-winit-1.18.1/renderer/vello.rs
+index 69050a8..e2ebfdd 100644
+--- a/i-slint-backend-winit-1.18.1/renderer/vello.rs
++++ b/i-slint-backend-winit-1.18.1/renderer/vello.rs
+@@ -46,6 +46,10 @@ impl WinitCompatibleRenderer for WinitVelloRenderer {
+         &self.renderer
+     }
+ 
++    fn presentation_may_use_transparency(&self) -> bool {
++        self.renderer.presentation_may_use_transparency()
++    }
++
+     fn suspend(&self) -> Result<(), PlatformError> {
+         // Also releases the winit window the callback holds on to.
+         self.renderer.set_pre_present_callback(None);
+diff --git a/i-slint-backend-winit-1.18.1/winitwindowadapter.rs b/i-slint-backend-winit-1.18.1/winitwindowadapter.rs
+index df515ae..95745d5 100644
+--- a/i-slint-backend-winit-1.18.1/winitwindowadapter.rs
++++ b/i-slint-backend-winit-1.18.1/winitwindowadapter.rs
+@@ -150,6 +150,77 @@ fn test_round_up_logical() {
+     assert_eq!(round_up_logical(21., 0.1), 25.);
+ }
+ 
++/// A surface presented through DirectComposition sits on top of the window's redirection bitmap,
++/// which winit never clears (its window class has no background brush, see
++/// <https://github.com/rust-windowing/winit/issues/2570>), so the transparent parts of the scene
++/// would show stale or white pixels instead of what is behind the window. Clear the bitmap to
++/// transparent black whenever Windows asks for the background to be erased: on creation, resize
++/// and exposure. Creating the window without a redirection bitmap would avoid this, but it isn't
++/// known which surface the renderer ends up with until the window exists, and the software and
++/// OpenGL ones need the bitmap.
++#[cfg(target_os = "windows")]
++fn subclass_window_for_transparent_erase(
++    winit_window: &winit::window::Window,
++    adapter: Weak<WinitWindowAdapter>,
++) {
++    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
++    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
++    use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, FillRect, GetStockObject, HBRUSH, HDC};
++    use windows::Win32::System::Threading::GetCurrentThreadId;
++    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
++    use windows::Win32::UI::WindowsAndMessaging::{
++        GetClientRect, GetWindowThreadProcessId, WM_ERASEBKGND, WM_NCDESTROY,
++    };
++
++    unsafe extern "system" fn erase_background(
++        hwnd: HWND,
++        msg: u32,
++        wparam: WPARAM,
++        lparam: LPARAM,
++        id: usize,
++        adapter: usize,
++    ) -> LRESULT {
++        let adapter = adapter as *mut Weak<WinitWindowAdapter>;
++        match msg {
++            // SAFETY: the box lives until WM_NCDESTROY below.
++            WM_ERASEBKGND
++                if unsafe { &*adapter }.upgrade().is_some_and(|adapter| {
++                    adapter.renderer().presentation_may_use_transparency()
++                }) =>
++            {
++                let mut rect = RECT::default();
++                // SAFETY: for WM_ERASEBKGND, wparam is the device context to erase.
++                unsafe {
++                    if GetClientRect(hwnd, &mut rect).is_ok() {
++                        FillRect(HDC(wparam.0 as *mut _), &rect, HBRUSH(GetStockObject(BLACK_BRUSH).0));
++                    }
++                }
++                LRESULT(1)
++            }
++            WM_NCDESTROY => unsafe {
++                // SAFETY: the last message the window receives; nothing uses the box afterwards.
++                let _ = RemoveWindowSubclass(hwnd, Some(erase_background), id);
++                drop(Box::from_raw(adapter));
++                DefSubclassProc(hwnd, msg, wparam, lparam)
++            },
++            _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
++        }
++    }
++
++    let Ok(handle) = winit_window.window_handle() else { return };
++    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
++    let hwnd = HWND(handle.hwnd.get() as *mut _);
++    // SetWindowSubclass only works on the thread that created the window.
++    if unsafe { GetWindowThreadProcessId(hwnd, None) } != unsafe { GetCurrentThreadId() } {
++        return;
++    }
++    let adapter = Box::into_raw(Box::new(adapter));
++    // SAFETY: on the window's thread, checked above; the subclass owns the box from here on.
++    if !unsafe { SetWindowSubclass(hwnd, Some(erase_background), 0, adapter as usize) }.as_bool() {
++        drop(unsafe { Box::from_raw(adapter) });
++    }
++}
++
+ /// Whether the platform assigns the window its size, so requesting one is pointless.
+ ///
+ /// On iOS and friends the window covers whatever the system hands it, and winit's UIKit
+@@ -636,6 +707,9 @@ impl WinitWindowAdapter {
+             self.renderer.resume(active_event_loop, window_attributes, self.self_weak.clone())?;
+         self.first_frame_presented.set(false);
+ 
++        #[cfg(target_os = "windows")]
++        subclass_window_for_transparent_erase(&winit_window, self.self_weak.clone());
++
+         // Push the host shell's color scheme and accent color to the SlintContext.
+         // With `xdg_desktop_settings` the backend-wide portal watcher (spawned in
+         // `Backend::bind_context`) is responsible for that; we only echo the
+diff --git a/i-slint-core-1.18.1/graphics/wgpu_29.rs b/i-slint-core-1.18.1/graphics/wgpu_29.rs
+index 38a4a27..633cfea 100644
+--- a/i-slint-core-1.18.1/graphics/wgpu_29.rs
++++ b/i-slint-core-1.18.1/graphics/wgpu_29.rs
+@@ -12,6 +12,18 @@ use alloc::boxed::Box;
+ 
+ pub use wgpu_29 as wgpu;
+ 
++/// The backend options from the `WGPU_*` environment variables, except that DX12 presents
++/// through DirectComposition unless told otherwise: an HWND swapchain cannot be transparent.
++pub fn default_backend_options() -> wgpu::BackendOptions {
++    #[allow(unused_mut)]
++    let mut options = wgpu::BackendOptions::from_env_or_default();
++    #[cfg(target_family = "windows")]
++    if wgpu::Dx12SwapchainKind::from_env().is_none() {
++        options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
++    }
++    options
++}
++
+ #[cfg(feature = "unstable-wgpu-29")]
+ pub mod api {
+     /*!
+@@ -55,7 +67,7 @@ pub mod api {
+ 
+             Self {
+                 backends,
+-                backend_options: wgpu_29::BackendOptions::from_env_or_default(),
++                backend_options: super::default_backend_options(),
+                 instance_flags: wgpu_29::InstanceFlags::from_build_config().with_env(),
+                 instance_memory_budget_thresholds: wgpu_29::MemoryBudgetThresholds::default(),
+ 
+@@ -155,6 +167,10 @@ pub fn default_backends_to_avoid() -> wgpu::Backends {
+     avoid.insert(wgpu::Backends::METAL);
+     #[cfg(not(target_family = "windows"))]
+     avoid.insert(wgpu::Backends::DX12);
++    // Windows has DX12, whose swapchain can be transparent; Vulkan's can't, and loading its
++    // driver alongside costs startup time and memory.
++    #[cfg(target_family = "windows")]
++    avoid.insert(wgpu::Backends::VULKAN);
+     avoid
+ }
+ 
+@@ -222,7 +238,7 @@ pub fn any_wgpu29_adapters_with_gpu(
+                 wgpu::Instance::new(wgpu::InstanceDescriptor {
+                     backends,
+                     flags: wgpu::InstanceFlags::from_build_config().with_env(),
+-                    backend_options: wgpu::BackendOptions::from_env_or_default(),
++                    backend_options: default_backend_options(),
+                     memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                     display: None,
+                 }),
+@@ -398,7 +414,7 @@ pub async fn async_init_instance_adapter_device_queue_surface(
+                 wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
+                     backends,
+                     flags: wgpu::InstanceFlags::from_build_config().with_env(),
+-                    backend_options: wgpu::BackendOptions::from_env_or_default(),
++                    backend_options: default_backend_options(),
+                     memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                     display: None,
+                 })
+diff --git a/i-slint-core-1.18.1/graphics/wgpu_30.rs b/i-slint-core-1.18.1/graphics/wgpu_30.rs
+index 501d3ef..6d46daa 100644
+--- a/i-slint-core-1.18.1/graphics/wgpu_30.rs
++++ b/i-slint-core-1.18.1/graphics/wgpu_30.rs
+@@ -12,6 +12,18 @@ use alloc::boxed::Box;
+ 
+ pub use wgpu_30 as wgpu;
+ 
++/// The backend options from the `WGPU_*` environment variables, except that DX12 presents
++/// through DirectComposition unless told otherwise: an HWND swapchain cannot be transparent.
++pub fn default_backend_options() -> wgpu::BackendOptions {
++    #[allow(unused_mut)]
++    let mut options = wgpu::BackendOptions::from_env_or_default();
++    #[cfg(target_family = "windows")]
++    if wgpu::Dx12SwapchainKind::from_env().is_none() {
++        options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
++    }
++    options
++}
++
+ #[cfg(feature = "unstable-wgpu-30")]
+ pub mod api {
+     /*!
+@@ -55,7 +67,7 @@ pub mod api {
+ 
+             Self {
+                 backends,
+-                backend_options: wgpu_30::BackendOptions::from_env_or_default(),
++                backend_options: super::default_backend_options(),
+                 instance_flags: wgpu_30::InstanceFlags::from_build_config().with_env(),
+                 instance_memory_budget_thresholds: wgpu_30::MemoryBudgetThresholds::default(),
+ 
+@@ -155,6 +167,10 @@ pub fn default_backends_to_avoid() -> wgpu::Backends {
+     avoid.insert(wgpu::Backends::METAL);
+     #[cfg(not(target_family = "windows"))]
+     avoid.insert(wgpu::Backends::DX12);
++    // Windows has DX12, whose swapchain can be transparent; Vulkan's can't, and loading its
++    // driver alongside costs startup time and memory.
++    #[cfg(target_family = "windows")]
++    avoid.insert(wgpu::Backends::VULKAN);
+     avoid
+ }
+ 
+@@ -222,7 +238,7 @@ pub fn any_wgpu30_adapters_with_gpu(
+                 wgpu::Instance::new(wgpu::InstanceDescriptor {
+                     backends,
+                     flags: wgpu::InstanceFlags::from_build_config().with_env(),
+-                    backend_options: wgpu::BackendOptions::from_env_or_default(),
++                    backend_options: default_backend_options(),
+                     memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                     display: None,
+                 }),
+@@ -399,7 +415,7 @@ pub async fn async_init_instance_adapter_device_queue_surface(
+                 wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
+                     backends,
+                     flags: wgpu::InstanceFlags::from_build_config().with_env(),
+-                    backend_options: wgpu::BackendOptions::from_env_or_default(),
++                    backend_options: default_backend_options(),
+                     memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                     display: None,
+                 })
+diff --git a/i-slint-renderer-anyrender-1.18.1/vello.rs b/i-slint-renderer-anyrender-1.18.1/vello.rs
+index 6d6f3e7..3f7a490 100644
+--- a/i-slint-renderer-anyrender-1.18.1/vello.rs
++++ b/i-slint-renderer-anyrender-1.18.1/vello.rs
+@@ -89,6 +89,7 @@ struct ActiveState {
+     surface: wgpu::Surface<'static>,
+     surface_config: wgpu::SurfaceConfiguration,
+     alpha_modes: Vec<wgpu::CompositeAlphaMode>,
++    adapter_backend: wgpu::Backend,
+     target: TargetTexture,
+     blitter: wgpu::util::TextureBlitter,
+     renderer: vello::Renderer,
+@@ -132,11 +133,23 @@ impl VelloWindowRenderer {
+ 
+     /// Whether the surface is composited with an alpha channel. Applied to a surface that
+     /// already exists, and remembered for the next resume.
++    /// Whether the surface is presented with its alpha channel honoured, so the transparent
++    /// parts of the scene show what is behind the window.
++    pub fn presentation_may_use_transparency(&self) -> bool {
++        use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
++        self.state.as_ref().is_some_and(|state| {
++            matches!(state.surface_config.alpha_mode, PreMultiplied | PostMultiplied)
++        })
++    }
++
+     pub fn set_transparent(&mut self, transparent: bool) {
+         self.transparent = transparent;
+ 
+         use wgpu::CompositeAlphaMode::{Opaque, PostMultiplied, PreMultiplied};
+         let Some(state) = &mut self.state else { return };
++        if state.adapter_backend == wgpu::Backend::Dx12 {
++            return;
++        }
+         let wanted: &[wgpu::CompositeAlphaMode] =
+             if transparent { &[PreMultiplied, PostMultiplied] } else { &[Opaque] };
+         let Some(mode) = wanted.iter().copied().find(|m| state.alpha_modes.contains(m)) else {
+@@ -203,7 +216,9 @@ impl VelloWindowRenderer {
+         // The default `Opaque` discards the scene's alpha; pick a translucent
+         // mode if offered. Metal (CAMetalLayer) only offers `PostMultiplied`,
+         // so it must be a fallback - same choice as the FemtoVG renderer.
+-        if self.transparent {
++        // DX12 can't change the alpha mode of a swapchain it has created, so
++        // it starts out translucent; an opaque scene covers every pixel anyway.
++        if self.transparent || adapter.get_info().backend == wgpu::Backend::Dx12 {
+             use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
+             if let Some(mode) = [PreMultiplied, PostMultiplied]
+                 .into_iter()
+@@ -235,6 +250,7 @@ impl VelloWindowRenderer {
+             surface,
+             surface_config,
+             alpha_modes: capabilities.alpha_modes,
++            adapter_backend: adapter_info.backend,
+             renderer,
+         })
+     }
+@@ -571,6 +587,12 @@ impl AnyrenderSlintRenderer<VelloWindowRenderer> {
+     /// configuration, if any.
+     /// Adjusts the surface for a window that became transparent or opaque after it was
+     /// created, so that the scene's alpha is kept or discarded to match.
++    /// Whether the surface is presented with its alpha channel honoured, so the transparent
++    /// parts of the scene show what is behind the window.
++    pub fn presentation_may_use_transparency(&self) -> bool {
++        self.window_renderer().presentation_may_use_transparency()
++    }
++
+     pub fn set_transparent(&self, transparent: bool) {
+         self.window_renderer().set_transparent(transparent);
+     }
+diff --git a/i-slint-renderer-femtovg-1.18.1/wgpu.rs b/i-slint-renderer-femtovg-1.18.1/wgpu.rs
+index 0ddf020..644ce79 100644
+--- a/i-slint-renderer-femtovg-1.18.1/wgpu.rs
++++ b/i-slint-renderer-femtovg-1.18.1/wgpu.rs
+@@ -378,6 +378,17 @@ impl FemtoVGRenderer<WGPUBackend> {
+ 
+     /// Adjusts the surface for a window that became transparent or opaque after it was created,
+     /// so that the scene's alpha is kept or discarded to match.
++    /// Whether the surface is presented with its alpha channel honoured, so the transparent
++    /// parts of the scene show what is behind the window.
++    pub fn presentation_may_use_transparency(&self) -> bool {
++        use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
++        self.graphics_backend
++            .surface_config
++            .borrow()
++            .as_ref()
++            .is_some_and(|config| matches!(config.alpha_mode, PreMultiplied | PostMultiplied))
++    }
++
+     pub fn set_transparent(&self, transparent: bool) {
+         let Some(mode) =
+             composite_alpha_mode(transparent, &self.graphics_backend.alpha_modes.borrow())
+diff --git a/i-slint-renderer-skia-1.18.1/lib.rs b/i-slint-renderer-skia-1.18.1/lib.rs
+index 3451a0b..a9627d2 100644
+--- a/i-slint-renderer-skia-1.18.1/lib.rs
++++ b/i-slint-renderer-skia-1.18.1/lib.rs
+@@ -618,6 +618,12 @@ impl SkiaRenderer {
+ 
+     /// Adjusts the surface for a window that became transparent or opaque after it was created,
+     /// so that the scene's alpha is kept or discarded to match.
++    /// Whether the surface is presented with its alpha channel honoured, so the transparent
++    /// parts of the scene show what is behind the window.
++    pub fn presentation_may_use_transparency(&self) -> bool {
++        self.surface.borrow().as_ref().is_some_and(|surface| surface.presentation_may_use_transparency())
++    }
++
+     pub fn set_transparent(&self, transparent: bool) -> Result<(), PlatformError> {
+         match self.surface.borrow().as_ref() {
+             Some(surface) => surface.set_transparent(transparent),
+@@ -1109,6 +1115,12 @@ pub trait Surface {
+         &()
+     }
+ 
++    /// Whether the surface is presented with its alpha channel honoured, so the transparent
++    /// parts of the scene show what is behind the window.
++    fn presentation_may_use_transparency(&self) -> bool {
++        false
++    }
++
+     fn set_transparent(&self, _: bool) -> Result<(), PlatformError> {
+         Ok(())
+     }
+diff --git a/i-slint-renderer-skia-1.18.1/wgpu_29_surface.rs b/i-slint-renderer-skia-1.18.1/wgpu_29_surface.rs
+index 0f63cfa..1d9fb24 100644
+--- a/i-slint-renderer-skia-1.18.1/wgpu_29_surface.rs
++++ b/i-slint-renderer-skia-1.18.1/wgpu_29_surface.rs
+@@ -97,6 +97,17 @@ impl WGPUSurface {
+             .unwrap_or_else(|| swapchain_capabilities.formats[0]);
+         surface_config.format = swapchain_format;
+ 
++        // DX12 can't change a swapchain's alpha mode after creating it (wgpu reconfigures with
++        // ResizeBuffers), and `set_transparent` comes later, so start out translucent; an
++        // opaque scene covers every pixel anyway.
++        use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
++        if let Some(mode) = [PreMultiplied, PostMultiplied]
++            .into_iter()
++            .find(|mode| swapchain_capabilities.alpha_modes.contains(mode))
++        {
++            surface_config.alpha_mode = mode;
++        }
++
+         // Prefer FIFO modes over the Mailbox that `get_default_config` picks on some backends
+         // (it takes the first advertised mode, and DX12 lists Mailbox first), for frame pacing
+         // and better energy efficiency. `AutoVsync` falls back to FifoRelaxed and then Fifo, so
+@@ -461,7 +472,19 @@ impl crate::Surface for WGPUSurface {
+         self.backend.import_texture(canvas, texture)
+     }
+ 
++    fn presentation_may_use_transparency(&self) -> bool {
++        use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
++        self.surface_config
++            .borrow()
++            .as_ref()
++            .is_some_and(|config| matches!(config.alpha_mode, PreMultiplied | PostMultiplied))
++    }
++
+     fn set_transparent(&self, transparent: bool) -> Result<(), PlatformError> {
++        // See `init_with_parts`: the alpha mode is fixed when DX12 creates the swapchain.
++        if self.wgpu.adapter.get_info().backend == wgpu::Backend::Dx12 {
++            return Ok(());
++        }
+         // `Opaque` discards the scene's alpha; pick a translucent mode if offered.
+         // Metal (CAMetalLayer) only offers `PostMultiplied`, so it must be a fallback.
+         use wgpu::CompositeAlphaMode::{Opaque, PostMultiplied, PreMultiplied};
+diff --git a/i-slint-renderer-skia-1.18.1/wgpu_30_surface.rs b/i-slint-renderer-skia-1.18.1/wgpu_30_surface.rs
+index 07ad552..75e0683 100644
+--- a/i-slint-renderer-skia-1.18.1/wgpu_30_surface.rs
++++ b/i-slint-renderer-skia-1.18.1/wgpu_30_surface.rs
+@@ -97,6 +97,17 @@ impl WGPUSurface {
+             .unwrap_or_else(|| swapchain_capabilities.formats[0]);
+         surface_config.format = swapchain_format;
+ 
++        // DX12 can't change a swapchain's alpha mode after creating it (wgpu reconfigures with
++        // ResizeBuffers), and `set_transparent` comes later, so start out translucent; an
++        // opaque scene covers every pixel anyway.
++        use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
++        if let Some(mode) = [PreMultiplied, PostMultiplied]
++            .into_iter()
++            .find(|mode| swapchain_capabilities.alpha_modes.contains(mode))
++        {
++            surface_config.alpha_mode = mode;
++        }
++
+         // Prefer FIFO modes over the Mailbox that `get_default_config` picks on some backends
+         // (it takes the first advertised mode, and DX12 lists Mailbox first), for frame pacing
+         // and better energy efficiency. `AutoVsync` falls back to FifoRelaxed and then Fifo, so
+@@ -492,7 +503,19 @@ impl crate::Surface for WGPUSurface {
+         self.backend.import_texture(canvas, texture)
+     }
+ 
++    fn presentation_may_use_transparency(&self) -> bool {
++        use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
++        self.surface_config
++            .borrow()
++            .as_ref()
++            .is_some_and(|config| matches!(config.alpha_mode, PreMultiplied | PostMultiplied))
++    }
++
+     fn set_transparent(&self, transparent: bool) -> Result<(), PlatformError> {
++        // See `init_with_parts`: the alpha mode is fixed when DX12 creates the swapchain.
++        if self.wgpu.adapter.get_info().backend == wgpu::Backend::Dx12 {
++            return Ok(());
++        }
+         // `Opaque` discards the scene's alpha; pick a translucent mode if offered.
+         // Metal (CAMetalLayer) only offers `PostMultiplied`, so it must be a fallback.
+         use wgpu::CompositeAlphaMode::{Opaque, PostMultiplied, PreMultiplied};
