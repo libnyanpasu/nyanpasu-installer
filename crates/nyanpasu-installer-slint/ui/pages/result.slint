@@ -1,0 +1,152 @@
+import { Link, Dim, SectionTitle } from "../widgets/text.slint";
+import { Button, CheckBox, Palette, TextEdit } from "std-widgets.slint";
+import { Footer } from "../widgets/footer.slint";
+import { Brand } from "../theme.slint";
+import { Page } from "../types.slint";
+import { Texts } from "../texts.slint";
+import { ViewState, ViewCallbacks } from "../state.slint";
+import { Badge } from "../widgets/icons.slint";
+
+export component ResultPage inherits Rectangle {
+    if ViewState.page == Page.finished && !ViewState.show-log: VerticalLayout {
+        padding: 32px;
+        spacing: 10px;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Badge {
+                success-color: Brand.success;
+                danger: Brand.danger;
+                success: true;
+            }
+        }
+        Rectangle {
+            height: 6px;
+        }
+        Text {
+            text: ViewState.uninstalling ? @tr("{} has been uninstalled", ViewState.product) : @tr("{} {} is ready", ViewState.product, ViewState.version);
+            color: Palette.foreground;
+            font-size: 21px;
+            font-weight: 600;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        Dim {
+            foreground: Palette.foreground;
+            text: ViewState.uninstalling ? @tr("Thanks for using {}.", ViewState.product) : @tr("You can find it in the Start menu.");
+            font-size: 13px;
+            horizontal-alignment: center;
+        }
+        if ViewState.reboot-required: Dim {
+            foreground: Palette.foreground;
+            text: Texts.restart-recommended;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        if !ViewState.uninstalling: HorizontalLayout {
+            alignment: center;
+            padding-top: 12px;
+            CheckBox {
+                text: @tr("Start {} now", ViewState.product);
+                checked <=> ViewState.launch-after;
+                enabled: ViewState.can-launch;
+                toggled => { ViewCallbacks.launch-changed(self.checked); }
+            }
+        }
+    }
+
+    if ViewState.page == Page.failed && !ViewState.show-log: VerticalLayout {
+        padding: 32px;
+        spacing: 10px;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Badge {
+                success-color: Brand.success;
+                danger: Brand.danger;
+                success: false;
+            }
+        }
+        Text {
+            text: ViewState.failure-title;
+            color: Palette.foreground;
+            font-size: 21px;
+            font-weight: 600;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        Dim {
+            foreground: Palette.foreground;
+            text: @tr("See the technical details and log for more information.");
+            font-size: 13px;
+            horizontal-alignment: center;
+        }
+        TextEdit {
+            text: ViewState.error-text;
+            read-only: true;
+            font-size: 12px;
+            height: 120px;
+        }
+    }
+
+    if (ViewState.page == Page.finished || ViewState.page == Page.failed) && ViewState.show-log: VerticalLayout {
+        padding: 24px;
+        spacing: 10px;
+        SectionTitle {
+            foreground: Palette.foreground;
+            text: ViewState.page == Page.failed ? ViewState.failure-title : @tr("Finish");
+        }
+        Dim {
+            foreground: Palette.foreground;
+            text: ViewState.log-path; wrap: no-wrap; overflow: elide;
+        }
+        TextEdit { text: ViewState.log-text; read-only: true; font-size: 12px; }
+    }
+}
+
+export component FailedFooter inherits Footer {
+    alternate-background: Palette.alternate-background;
+    border: Palette.border;
+    VerticalLayout {
+        alignment: center;
+        Link {
+            accent-background: Palette.accent-background;
+            accent: Brand.accent;
+            text: ViewState.show-log ? @tr("Hide details") : @tr("Show details");
+            clicked => { ViewState.show-log = !ViewState.show-log; }
+        }
+    }
+    Button {
+        text: @tr("Copy details");
+        clicked => { ViewCallbacks.copy-details(); }
+    }
+    Rectangle { }
+    Button {
+        text: @tr("Close");
+        enabled: ViewState.can-close;
+        primary: true;
+        clicked => { ViewCallbacks.finish(); }
+    }
+}
+
+export component FinishedFooter inherits Footer {
+    alternate-background: Palette.alternate-background;
+    border: Palette.border;
+    VerticalLayout {
+        alignment: center;
+        Link {
+            accent-background: Palette.accent-background;
+            accent: Brand.accent;
+            text: ViewState.show-log ? @tr("Hide details") : @tr("Show details");
+            clicked => { ViewState.show-log = !ViewState.show-log; }
+        }
+    }
+    Button { text: @tr("Copy details"); clicked => { ViewCallbacks.copy-details(); } }
+    Rectangle { }
+    Button {
+        text: @tr("Finish");
+        enabled: ViewState.can-finish;
+        primary: true;
+        clicked => { ViewCallbacks.finish(); }
+    }
+}

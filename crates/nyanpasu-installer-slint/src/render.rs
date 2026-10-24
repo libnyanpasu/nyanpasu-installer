@@ -33,7 +33,8 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
     let text = view.texts();
     let detail = detail_text(&text, &s.detail);
     match view {
-        View::Update(w) => {
+        View::Update(window) => {
+            let w = window.global::<ui::ViewState>();
             w.set_uninstalling(s.choices.maintenance == Maintenance::Uninstall);
             w.set_product(s.product.name.as_str().into());
             w.set_from_version(
@@ -47,7 +48,8 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
             w.set_progress(s.progress as f32);
             w.set_progress_detail(detail);
         }
-        View::Installer(w) => {
+        View::Installer(window) => {
+            let w = window.global::<ui::ViewState>();
             let action = |a| s.actions.contains(&a);
             w.set_page(match s.screen {
                 Screen::Welcome => ui::Page::Welcome,

@@ -1,0 +1,46 @@
+import { Spinner } from "std-widgets.slint";
+import { StepState, Step } from "../types.slint";
+
+export component StepItem inherits HorizontalLayout {
+    in property <color> foreground;
+    in property <color> success-color;
+    in property <color> danger;
+    in property <Step> step;
+    spacing: 10px;
+    height: 26px;
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        if root.step.state == StepState.done: Rectangle {
+            border-radius: 9px;
+            background: root.success-color;
+            Path {
+                viewbox-width: 18;
+                viewbox-height: 18;
+                stroke: white;
+                stroke-width: 2px;
+                commands: "M 5 9.5 L 8 12.5 L 13.5 6.5";
+            }
+        }
+        if root.step.state == StepState.active: Spinner {
+            width: 18px;
+            height: 18px;
+            indeterminate: true;
+        }
+        if root.step.state == StepState.failed: Rectangle {
+            border-radius: 9px; background: root.danger;
+            Text { text: "×"; color: white; horizontal-alignment: center; }
+        }
+        if root.step.state == StepState.pending: Rectangle {
+            border-radius: 9px;
+            border-width: 1.5px;
+            border-color: root.foreground.with-alpha(0.35);
+        }
+    }
+    Text {
+        text: root.step.label;
+        vertical-alignment: center;
+        color: root.step.state == StepState.pending ? root.foreground.with-alpha(0.55) : root.foreground;
+        font-weight: root.step.state == StepState.active ? 600 : 400;
+    }
+}

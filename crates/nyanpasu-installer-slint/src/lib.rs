@@ -55,7 +55,9 @@ impl WeakView {
     fn error(&self, error: String) {
         let _ = self.invoke(move |view| {
             if let View::Installer(w) = view {
-                w.set_interaction_error(w.global::<ui::Texts>().invoke_action_error(error.into()));
+                w.global::<ui::ViewState>().set_interaction_error(
+                    w.global::<ui::Texts>().invoke_action_error(error.into()),
+                );
             }
         });
     }
@@ -208,16 +210,20 @@ fn wire(view: &View, commands: &Commands) {
     macro_rules! bind {
         ($callback:ident, $method:ident) => {{
             let commands = commands.clone();
-            w.$callback(move || commands.send(InstallerClient::$method));
+            w.global::<ui::ViewCallbacks>()
+                .$callback(move || commands.send(InstallerClient::$method));
         }};
     }
     bind!(on_customize, customize);
     bind!(on_install, quick_install);
     let proceed_commands = commands.clone();
     let weak = w.as_weak();
-    w.on_proceed(move || {
+    w.global::<ui::ViewCallbacks>().on_proceed(move || {
         if let Some(w) = weak.upgrade() {
-            let directory = w.get_can_directory().then(|| w.get_install_dir());
+            let directory = w
+                .global::<ui::ViewState>()
+                .get_can_directory()
+                .then(|| w.global::<ui::ViewState>().get_install_dir());
             proceed_commands.send(move |client| {
                 if let Some(path) = directory {
                     client.set_install_dir(path.as_str().into())?;
@@ -231,105 +237,112 @@ fn wire(view: &View, commands: &Commands) {
     bind!(on_show_license, show_license);
     let commands_scope = commands.clone();
     let weak = w.as_weak();
-    w.on_scope_selected(move |all| {
-        if let Some(w) = weak.upgrade() {
-            let directory = w.get_install_dir();
-            commands_scope.send(move |c| {
-                c.set_install_dir(directory.as_str().into())?;
-                c.select_scope(if all {
-                    Scope::AllUsers
-                } else {
-                    Scope::CurrentUser
-                })
-            });
-        }
-    });
+    w.global::<ui::ViewCallbacks>()
+        .on_scope_selected(move |all| {
+            if let Some(w) = weak.upgrade() {
+                let directory = w.global::<ui::ViewState>().get_install_dir();
+                commands_scope.send(move |c| {
+                    c.set_install_dir(directory.as_str().into())?;
+                    c.select_scope(if all {
+                        Scope::AllUsers
+                    } else {
+                        Scope::CurrentUser
+                    })
+                });
+            }
+        });
     let commands_dir = commands.clone();
-    w.on_directory_edited(move |path| {
-        commands_dir.send(move |c| c.set_install_dir(path.as_str().into()))
-    });
+    w.global::<ui::ViewCallbacks>()
+        .on_directory_edited(move |path| {
+            commands_dir.send(move |c| c.set_install_dir(path.as_str().into()))
+        });
     let commands_maintenance = commands.clone();
-    w.on_maintenance_selected(move |value| {
-        commands_maintenance.send(move |c| {
-            c.choose_maintenance(match value {
-                1 => Maintenance::UninstallFirst,
-                2 => Maintenance::Uninstall,
-                _ => Maintenance::Overwrite,
+    w.global::<ui::ViewCallbacks>()
+        .on_maintenance_selected(move |value| {
+            commands_maintenance.send(move |c| {
+                c.choose_maintenance(match value {
+                    1 => Maintenance::UninstallFirst,
+                    2 => Maintenance::Uninstall,
+                    _ => Maintenance::Overwrite,
+                })
             })
-        })
-    });
+        });
     macro_rules! choice {
         ($callback:ident, $method:ident) => {{
             let commands = commands.clone();
-            w.$callback(move |value| commands.send(move |c| c.$method(value)));
+            w.global::<ui::ViewCallbacks>()
+                .$callback(move |value| commands.send(move |c| c.$method(value)));
         }};
     }
     choice!(on_desktop_changed, set_desktop_shortcut);
     choice!(on_launch_changed, set_launch_after);
     choice!(on_remove_changed, set_remove_data);
     let language_commands = commands.clone();
-    w.on_language_selected(move |index| {
-        if let Some(language) = u8::try_from(index).ok().and_then(Language::from_repr) {
-            let _ = slint::select_bundled_translation(language.locale());
-            language_commands.send(move |c| c.set_language(language.locale().into()));
-        }
-    });
+    w.global::<ui::ViewCallbacks>()
+        .on_language_selected(move |index| {
+            if let Some(language) = u8::try_from(index).ok().and_then(Language::from_repr) {
+                let _ = slint::select_bundled_translation(language.locale());
+                language_commands.send(move |c| c.set_language(language.locale().into()));
+            }
+        });
     let weak = w.as_weak();
     let answers = commands.clone();
-    w.on_prompt_answered(move |yes| {
-        if let Some(w) = weak.upgrade()
-            && let Ok(id) = w.get_prompt_id().parse()
-        {
-            let privileged = w.get_prompt_privileged() || w.get_prompt_vc_runtime();
-            answers.send(move |c| {
-                c.answer(
-                    id,
-                    if yes {
-                        if privileged {
-                            Answer::Continue
+    w.global::<ui::ViewCallbacks>()
+        .on_prompt_answered(move |yes| {
+            if let Some(w) = weak.upgrade()
+                && let Ok(id) = w.global::<ui::ViewState>().get_prompt_id().parse()
+            {
+                let privileged = w.global::<ui::ViewState>().get_prompt_privileged()
+                    || w.global::<ui::ViewState>().get_prompt_vc_runtime();
+                answers.send(move |c| {
+                    c.answer(
+                        id,
+                        if yes {
+                            if privileged {
+                                Answer::Continue
+                            } else {
+                                Answer::Terminate
+                            }
                         } else {
-                            Answer::Terminate
-                        }
-                    } else {
-                        Answer::Cancel
-                    },
-                )
-            });
-        }
-    });
+                            Answer::Cancel
+                        },
+                    )
+                });
+            }
+        });
     let close = {
         let weak = w.as_weak();
         let commands = commands.clone();
         move || {
             if let Some(w) = weak.upgrade() {
-                if w.get_can_finish() {
+                if w.global::<ui::ViewState>().get_can_finish() {
                     commands.send(InstallerClient::finish);
-                } else if w.get_can_close() {
+                } else if w.global::<ui::ViewState>().get_can_close() {
                     let _ = slint::quit_event_loop();
-                } else if w.get_can_cancel() {
+                } else if w.global::<ui::ViewState>().get_can_cancel() {
                     commands.send(InstallerClient::cancel);
                 }
             }
         }
     };
-    w.on_finish(close.clone());
-    w.on_cancel(close.clone());
+    w.global::<ui::ViewCallbacks>().on_finish(close.clone());
+    w.global::<ui::ViewCallbacks>().on_cancel(close.clone());
     w.window().on_close_requested(move || {
         close();
         slint::CloseRequestResponse::KeepWindowShown
     });
     let weak = w.as_weak();
-    w.on_copy_details(move || {
+    w.global::<ui::ViewCallbacks>().on_copy_details(move || {
         if let Some(w) = weak.upgrade() {
             let text = format!(
                 "{}\n{}\n{}\n{}",
-                w.get_failure_title(),
-                w.get_error_text(),
-                w.get_log_path(),
-                w.get_log_text()
+                w.global::<ui::ViewState>().get_failure_title(),
+                w.global::<ui::ViewState>().get_error_text(),
+                w.global::<ui::ViewState>().get_log_path(),
+                w.global::<ui::ViewState>().get_log_text()
             );
             if let Err(error) = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
-                w.set_interaction_error(
+                w.global::<ui::ViewState>().set_interaction_error(
                     w.global::<ui::Texts>()
                         .invoke_action_error(error.to_string().into()),
                 );
@@ -341,7 +354,7 @@ fn wire(view: &View, commands: &Commands) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let weak = w.as_weak();
         let commands = commands.clone();
-        w.on_browse(move || {
+        w.global::<ui::ViewCallbacks>().on_browse(move || {
             let Some(w) = weak.upgrade() else {
                 return;
             };

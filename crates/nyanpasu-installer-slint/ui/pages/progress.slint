@@ -1,0 +1,69 @@
+import { Link, Dim } from "../widgets/text.slint";
+import { ViewCallbacks, ViewState } from "../state.slint";
+import { Button, Palette, ProgressIndicator, TextEdit } from "std-widgets.slint";
+import { Footer } from "../widgets/footer.slint";
+import { Brand } from "../theme.slint";
+import { StepItem } from "../widgets/step-item.slint";
+
+export component ProgressPage inherits Rectangle {
+    VerticalLayout {
+        padding: 24px;
+        spacing: 10px;
+        alignment: start;
+        ProgressIndicator {
+            progress: ViewState.progress;
+        }
+        Dim {
+            foreground: Palette.foreground;
+            text: ViewState.progress-detail;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        Rectangle {
+            height: 6px;
+        }
+        if !ViewState.show-log: VerticalLayout {
+            spacing: 4px;
+            for step in ViewState.steps: StepItem {
+                foreground: Palette.foreground;
+                success-color: Brand.success;
+                danger: Brand.danger;
+                step: step;
+            }
+        }
+        if ViewState.show-log: Dim {
+            foreground: Palette.foreground;
+            text: ViewState.log-path; wrap: no-wrap; overflow: elide;
+        }
+        if ViewState.show-log: TextEdit {
+            text: ViewState.log-text;
+            read-only: true;
+            font-size: 12px;
+            height: 200px;
+        }
+    }
+}
+
+export component ProgressFooter inherits Footer {
+    alternate-background: Palette.alternate-background;
+    border: Palette.border;
+    VerticalLayout {
+        alignment: center;
+        Link {
+            accent-background: Palette.accent-background;
+            accent: Brand.accent;
+            text: ViewState.show-log ? @tr("Hide details") : @tr("Show details");
+            clicked => { ViewState.show-log = !ViewState.show-log; }
+        }
+    }
+    Button {
+        text: @tr("Copy details");
+        clicked => { ViewCallbacks.copy-details(); }
+    }
+    Rectangle { }
+    Button {
+        text: @tr("Cancel");
+        enabled: ViewState.can-cancel;
+        clicked => { ViewCallbacks.cancel(); }
+    }
+}

@@ -1,0 +1,44 @@
+export global Texts {
+    out property <string> stop-apps: @tr("Stop running programs");
+    out property <string> copy-files: @tr("Copy program files");
+    out property <string> register: @tr("Register with Windows");
+    out property <string> shortcuts: @tr("Create shortcuts");
+    out property <string> remove-files: @tr("Remove program files");
+    out property <string> rollback: @tr("Restore previous files");
+    out property <string> vc-runtime: @tr("Installing Visual C++ runtime");
+    out property <string> restart-recommended: @tr("A restart is recommended to finish installing the Visual C++ runtime.");
+    out property <string> webview: @tr("Install WebView2");
+    out property <string> downgrade-denied: @tr("Downgrading is disabled for this installer.");
+    out property <string> directory-unwritable: @tr("The installation folder is not writable.");
+    out property <string> cancelled: @tr("Setup was cancelled");
+    out property <string> installation-failed: @tr("Installation did not finish");
+    out property <string> uninstallation-failed: @tr("Uninstall did not finish");
+    out property <string> install: @tr("Install");
+    out property <string> upgrade: @tr("Update");
+    out property <string> downgrade: @tr("Downgrade");
+    out property <string> reinstall: @tr("Reinstall");
+    out property <string> uninstall: @tr("Uninstall");
+    out property <string> back: @tr("Back");
+    out property <string> finish: @tr("Finish");
+    out property <string> close: @tr("Close");
+    out property <string> init: @tr("Prepare setup");
+    out property <string> before-install: @tr("Prepare installation");
+    out property <string> after-files: @tr("Verify installed files");
+    out property <string> after-install: @tr("Complete installation");
+    out property <string> before-uninstall: @tr("Prepare uninstall");
+    out property <string> after-uninstall: @tr("Complete uninstall");
+    out property <string> launch: @tr("Launch application");
+    public function copying(file: string, index: int, total: int) -> string {
+        return @tr("Copying {} ({} of {})", file, index, total);
+    }
+    public function waiting(name: string) -> string { return @tr("Waiting for {}", name); }
+    public function process(name: string) -> string { return @tr("Process: {}", name); }
+    public function warning(phase: string, plugin: string, technical: string) -> string {
+        return @tr("Warning — {} / {}: {}", phase, plugin, technical);
+    }
+    public function unknown(option: string) -> string { return @tr("Ignored option: {}", option); }
+    public function completed(code: int) -> string { return @tr("Completed (exit code {})", code); }
+    public function action-error(technical: string) -> string {
+        return @tr("Could not perform this action: {}", technical);
+    }
+}

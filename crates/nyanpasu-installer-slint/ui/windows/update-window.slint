@@ -1,0 +1,54 @@
+import { Palette, ProgressIndicator } from "std-widgets.slint";
+import { ViewState } from "../state.slint";
+import { Dim, SectionTitle } from "../widgets/text.slint";
+
+// Shown for updates started by the app (`/P /UPDATE`): progress only, no pages.
+export component UpdateWindow inherits Window {
+    title: ViewState.uninstalling ? @tr("Uninstalling {}", ViewState.product) : ViewState.from-version == "" ? @tr("Installing {} {}", ViewState.product, ViewState.to-version) : @tr("Updating {}", ViewState.product);
+    icon: @image-url("../icon.png");
+    preferred-width: 440px;
+    preferred-height: 150px;
+    min-width: 440px;
+    min-height: 150px;
+    background: Palette.background;
+    default-font-size: 14px;
+
+    HorizontalLayout {
+        padding: 24px;
+        spacing: 18px;
+        VerticalLayout {
+            alignment: start;
+            Image {
+                source: @image-url("../icon.png");
+                width: 48px;
+                height: 48px;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            alignment: start;
+            SectionTitle {
+                foreground: Palette.foreground;
+                text: root.title;
+                font-size: 16px;
+            }
+            Dim {
+                foreground: Palette.foreground;
+                text: ViewState.from-version == "" ? ViewState.to-version : ViewState.from-version + "  →  " + ViewState.to-version;
+                font-size: 13px;
+            }
+            Rectangle {
+                height: 4px;
+            }
+            ProgressIndicator {
+                progress: ViewState.progress;
+            }
+            Dim {
+                foreground: Palette.foreground;
+                text: ViewState.progress-detail;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+    }
+}

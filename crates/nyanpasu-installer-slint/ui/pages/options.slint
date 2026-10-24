@@ -1,0 +1,112 @@
+import { Footer } from "../widgets/footer.slint";
+import { Button, CheckBox, LineEdit, Palette } from "std-widgets.slint";
+import { Brand } from "../theme.slint";
+import { ViewState, ViewCallbacks } from "../state.slint";
+import { Dim, SectionTitle, Link } from "../widgets/text.slint";
+import { OptionCard } from "../widgets/option-card.slint";
+
+export component OptionsPage inherits Rectangle {
+    VerticalLayout {
+        padding: 24px;
+        spacing: 10px;
+        alignment: start;
+        SectionTitle {
+            foreground: Palette.foreground;
+            text: @tr("Install for");
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            OptionCard {
+                foreground: Palette.foreground;
+                accent-background: Palette.accent-background;
+                background-color: Palette.background;
+                control-background: Palette.control-background;
+                border: Palette.border;
+                title: @tr("Only me");
+                description: @tr("No administrator rights needed. Recommended.");
+                selected: !ViewState.per-machine;
+                enabled: ViewState.can-scope && ViewState.scope-user && !ViewState.location-locked;
+                clicked => { ViewCallbacks.scope-selected(false); }
+            }
+            OptionCard {
+                foreground: Palette.foreground;
+                accent-background: Palette.accent-background;
+                background-color: Palette.background;
+                control-background: Palette.control-background;
+                border: Palette.border;
+                title: @tr("All users");
+                description: @tr("Installs to Program Files. Requires administrator rights.");
+                selected: ViewState.per-machine;
+                elevated: true;
+                enabled: ViewState.can-scope && ViewState.scope-machine && !ViewState.location-locked;
+                clicked => { ViewCallbacks.scope-selected(true); }
+            }
+        }
+        Rectangle {
+            height: 6px;
+        }
+        SectionTitle {
+            foreground: Palette.foreground;
+            text: @tr("Location");
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                text <=> ViewState.install-dir;
+                enabled: ViewState.can-directory && !ViewState.location-locked;
+                accepted => { ViewCallbacks.directory-edited(self.text); }
+                accessible-label: @tr("Location");
+            }
+            Button {
+                text: @tr("Browse…");
+                enabled: ViewState.can-directory && !ViewState.location-locked;
+                clicked => { ViewCallbacks.browse(); }
+            }
+        }
+        if ViewState.location-locked: Dim {
+            foreground: Palette.foreground;
+            text: @tr("The existing installation location is locked.");
+        }
+        if ViewState.directory-unwritable: Dim {
+            foreground: Palette.foreground;
+            text: @tr("This folder is not writable. Choose another folder or switch to All users.");
+            color: Brand.danger;
+        }
+        Rectangle {
+            height: 6px;
+        }
+        CheckBox {
+            text: @tr("Create a desktop shortcut");
+            checked <=> ViewState.desktop-shortcut;
+            enabled: ViewState.can-desktop;
+            toggled => { ViewCallbacks.desktop-changed(self.checked); }
+        }
+    }
+
+    if ViewState.has-license: Link {
+        accent-background: Palette.accent-background;
+        accent: Brand.accent;
+        text: @tr("GNU GPL v3.0 license");
+        x: 24px; y: parent.height - 24px;
+        enabled: ViewState.can-license;
+        font-size: 12px;
+        clicked => { ViewCallbacks.show-license(); }
+    }
+}
+
+export component OptionsFooter inherits Footer {
+    alternate-background: Palette.alternate-background;
+    border: Palette.border;
+    Button {
+        text: @tr("Back");
+        enabled: ViewState.can-back;
+        clicked => { ViewCallbacks.back(); }
+    }
+    Rectangle { }
+    Button {
+        text: ViewState.primary-text;
+        enabled: ViewState.can-primary;
+        primary: true;
+        clicked => { ViewCallbacks.proceed(); }
+    }
+}

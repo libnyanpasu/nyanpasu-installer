@@ -1,0 +1,77 @@
+import { Palette } from "std-widgets.slint";
+import { Brand } from "../theme.slint";
+import { Existing } from "../types.slint";
+import { ViewState, ViewCallbacks } from "../state.slint";
+import { Dim } from "../widgets/text.slint";
+import { WarningMark } from "../widgets/icons.slint";
+import { OptionCard } from "../widgets/option-card.slint";
+
+export component MaintenancePage inherits Rectangle {
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        alignment: start;
+        if ViewState.existing == Existing.newer: Rectangle {
+            border-radius: 6px;
+            background: Brand.warning.with-alpha(0.12);
+            border-width: 1px;
+            border-color: Brand.warning.with-alpha(0.5);
+            height: warning.preferred-height;
+            warning := HorizontalLayout {
+                padding: 12px;
+                spacing: 10px;
+                WarningMark {
+                    warning: Brand.warning;
+                }
+                Text {
+                    text: @tr("The installed version is newer than this one. Downgrading may not read settings written by the newer version.");
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        OptionCard {
+            foreground: Palette.foreground;
+            accent-background: Palette.accent-background;
+            background-color: Palette.background;
+            control-background: Palette.control-background;
+            border: Palette.border;
+            title: ViewState.existing == Existing.older ? @tr("Update to {}", ViewState.version)
+                : ViewState.existing == Existing.same ? @tr("Reinstall {}", ViewState.version) : @tr("Install {} over the newer version", ViewState.version);
+            description: @tr("Keeps your settings and data and replaces the program files.");
+            enabled: ViewState.can-maintenance && ViewState.offer-overwrite;
+            selected: ViewState.maintenance == 0;
+            clicked => { ViewCallbacks.maintenance-selected(0); }
+        }
+        OptionCard {
+            foreground: Palette.foreground;
+            accent-background: Palette.accent-background;
+            background-color: Palette.background;
+            control-background: Palette.control-background;
+            border: Palette.border;
+            title: @tr("Uninstall first, then install");
+            enabled: ViewState.can-maintenance && ViewState.offer-uninstall-first;
+            description: @tr("Removes the old program files before installing. Settings and data are kept.");
+            selected: ViewState.maintenance == 1;
+            clicked => { ViewCallbacks.maintenance-selected(1); }
+        }
+        if ViewState.offer-uninstall: OptionCard {
+            foreground: Palette.foreground;
+            accent-background: Palette.accent-background;
+            background-color: Palette.background;
+            control-background: Palette.control-background;
+            border: Palette.border;
+            title: @tr("Uninstall");
+            description: @tr("Remove this application from your computer.");
+            enabled: ViewState.can-maintenance;
+            selected: ViewState.maintenance == 2;
+            clicked => { ViewCallbacks.maintenance-selected(2); }
+        }
+        if ViewState.downgrade-denied: Dim {
+            foreground: Palette.foreground;
+            text: @tr("Downgrading is disabled for this installer.");
+            color: Brand.danger;
+        }
+    }
+}

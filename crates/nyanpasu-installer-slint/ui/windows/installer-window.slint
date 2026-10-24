@@ -1,0 +1,96 @@
+import { WelcomeFooter, WelcomePage } from "../pages/welcome.slint";
+import { OptionsFooter, OptionsPage } from "../pages/options.slint";
+import { LicenseFooter, LicensePage } from "../pages/license.slint";
+import { ProgressFooter, ProgressPage } from "../pages/progress.slint";
+import { FinishedFooter, FailedFooter, ResultPage } from "../pages/result.slint";
+import { UninstallFooter, UninstallPage } from "../pages/uninstall.slint";
+import { MaintenancePage } from "../pages/maintenance.slint";
+import { Palette } from "std-widgets.slint";
+import { Brand } from "../theme.slint";
+import { Page } from "../types.slint";
+import { ViewState, ViewCallbacks } from "../state.slint";
+import { Banner } from "../widgets/banner.slint";
+import { Prompt } from "../widgets/prompt.slint";
+
+export component InstallerWindow inherits Window {
+    title: @tr("{} Setup", ViewState.product);
+    icon: @image-url("../icon.png");
+    preferred-width: 640px;
+    preferred-height: 480px;
+    min-width: 640px;
+    min-height: 480px;
+    background: Palette.background;
+    default-font-size: 14px;
+
+    VerticalLayout {
+        if ViewState.page == Page.options: Banner {
+            banner-background: Brand.banner;
+            title: @tr("Installation options");
+            subtitle: ViewState.product + " " + ViewState.version;
+        }
+        if ViewState.page == Page.maintenance: Banner {
+            banner-background: Brand.banner;
+            title: @tr("{} {} is installed", ViewState.product, ViewState.installed-version);
+            subtitle: @tr("Choose how to install version {}", ViewState.version);
+        }
+        if ViewState.page == Page.license: Banner {
+            banner-background: Brand.banner;
+            title: @tr("License");
+            subtitle: "GNU General Public License v3.0";
+        }
+        if ViewState.page == Page.progress: Banner {
+            banner-background: Brand.banner;
+            title: ViewState.uninstalling ? @tr("Uninstalling {}", ViewState.product) : @tr("Installing {} {}", ViewState.product, ViewState.version);
+            subtitle: @tr("Please wait while setup finishes.");
+        }
+        if ViewState.page == Page.uninstall: Banner {
+            banner-background: Brand.banner;
+            title: @tr("Uninstall {} {}", ViewState.product, ViewState.installed-version);
+            subtitle: "";
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            if ViewState.page == Page.welcome: WelcomePage { }
+            if ViewState.page == Page.options: OptionsPage { }
+            if ViewState.page == Page.maintenance: MaintenancePage { }
+            if ViewState.page == Page.license: LicensePage { }
+            if ViewState.page == Page.progress: ProgressPage { }
+            if (ViewState.page == Page.finished || ViewState.page == Page.failed): ResultPage { }
+            if ViewState.page == Page.uninstall: UninstallPage { }
+        }
+
+        if ViewState.page == Page.welcome: WelcomeFooter { }
+        if ViewState.page == Page.options || ViewState.page == Page.maintenance: OptionsFooter { }
+        if ViewState.page == Page.license: LicenseFooter { }
+        if ViewState.page == Page.progress: ProgressFooter { }
+        if ViewState.page == Page.finished: FinishedFooter { }
+        if ViewState.page == Page.failed: FailedFooter { }
+        if ViewState.page == Page.uninstall: UninstallFooter { }
+    }
+
+    if ViewState.interaction-error != "": Rectangle {
+        x: 16px; y: 8px; width: parent.width - 32px;
+        height: message.preferred-height + 16px;
+        background: Palette.background;
+        border-width: 1px; border-color: Brand.danger;
+        message := Text {
+            x: 8px; y: 8px; width: parent.width - 16px;
+            text: ViewState.interaction-error; wrap: word-wrap;
+            color: Brand.danger; font-size: 12px;
+        }
+        TouchArea { clicked => { ViewState.interaction-error = ""; } }
+    }
+    if ViewState.prompt-visible: Prompt {
+        foreground: Palette.foreground;
+        background-color: Palette.background;
+        alternate-background: Palette.alternate-background;
+        border: Palette.border;
+        warning: Brand.warning;
+        privileged: ViewState.prompt-privileged;
+        vc-runtime: ViewState.prompt-vc-runtime;
+        processes: ViewState.prompt-processes;
+        cancel => { ViewCallbacks.prompt-answered(false); }
+        confirm => { ViewCallbacks.prompt-answered(true); }
+    }
+}

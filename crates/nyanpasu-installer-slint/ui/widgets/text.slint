@@ -1,0 +1,30 @@
+export component Dim inherits Text {
+    in property <color> foreground;
+    color: root.foreground.with-alpha(0.68);
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+export component SectionTitle inherits Text {
+    in property <color> foreground;
+    wrap: word-wrap;
+    color: root.foreground;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+export component Link inherits Text {
+    in property <brush> accent-background;
+    in property <color> accent;
+    in property <bool> enabled: true;
+    callback clicked;
+    color: touch.has-hover ? root.accent.brighter(0.3) : root.accent-background;
+    accessible-role: button;
+    accessible-label: self.text;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}

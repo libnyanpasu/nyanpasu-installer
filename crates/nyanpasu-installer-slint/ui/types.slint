@@ -1,0 +1,29 @@
+export enum Page {
+    welcome,
+    options,
+    maintenance,
+    license,
+    progress,
+    finished,
+    failed,
+    uninstall,
+}
+
+// Relation of this installer's version to the installed one.
+export enum Existing {
+    older,
+    same,
+    newer,
+}
+
+export enum StepState {
+    pending,
+    active,
+    done,
+    failed,
+}
+
+export struct Step {
+    label: string,
+    state: StepState,
+}

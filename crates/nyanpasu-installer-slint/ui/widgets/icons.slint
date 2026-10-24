@@ -1,0 +1,44 @@
+// The UAC shield marks choices that will ask for administrator rights.
+export component Shield inherits Path {
+    in property <brush> accent-background;
+    width: 14px;
+    height: 16px;
+    viewbox-width: 14;
+    viewbox-height: 16;
+    commands: "M 7 0 L 14 2.6 L 14 7.6 C 14 11.6 11 14.6 7 16 C 3 14.6 0 11.6 0 7.6 L 0 2.6 Z";
+    fill: root.accent-background;
+    accessible-role: image;
+}
+
+export component Badge inherits Rectangle {
+    in property <color> success-color;
+    in property <color> danger;
+    in property <bool> success;
+    width: 56px;
+    height: 56px;
+    border-radius: 28px;
+    background: root.success ? root.success-color : root.danger;
+    Path {
+        viewbox-width: 56;
+        viewbox-height: 56;
+        stroke: white;
+        stroke-width: 4px;
+        commands: root.success ? "M 17 29 L 25 37 L 40 21" : "M 20 20 L 36 36 M 36 20 L 20 36";
+    }
+}
+
+export component WarningMark inherits Rectangle {
+    in property <color> warning;
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.warning;
+    Text {
+        text: "!";
+        color: white;
+        font-size: 13px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

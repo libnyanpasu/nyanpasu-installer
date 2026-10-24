@@ -1,0 +1,19 @@
+export component Footer inherits Rectangle {
+    in property <brush> alternate-background;
+    in property <brush> border;
+    height: 60px;
+    background: root.alternate-background;
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: root.border;
+    }
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 8px;
+        @children
+    }
+}

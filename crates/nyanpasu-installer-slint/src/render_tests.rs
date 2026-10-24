@@ -405,7 +405,8 @@ fn snapshots_render_in_every_locale_and_scheme() {
                 } else {
                     let w = InstallerWindow::new().unwrap();
                     w.global::<Palette>().set_color_scheme(scheme);
-                    w.set_show_log(name.ends_with("-log"));
+                    w.global::<crate::ui::ViewState>()
+                        .set_show_log(name.ends_with("-log"));
                     View::Installer(w)
                 };
                 slint::select_bundled_translation(language.locale()).unwrap();
@@ -431,12 +432,12 @@ fn snapshots_render_in_every_locale_and_scheme() {
                 );
                 if let View::Installer(w) = &view {
                     if s.location_locked {
-                        assert!(!w.get_can_scope());
-                        assert!(!w.get_can_directory());
+                        assert!(!w.global::<crate::ui::ViewState>().get_can_scope());
+                        assert!(!w.global::<crate::ui::ViewState>().get_can_directory());
                     }
                     if s.directory_unwritable {
-                        assert!(w.get_scope_machine());
-                        assert!(w.get_can_scope());
+                        assert!(w.global::<crate::ui::ViewState>().get_scope_machine());
+                        assert!(w.global::<crate::ui::ViewState>().get_can_scope());
                     }
                 }
             }
@@ -456,13 +457,28 @@ fn snapshots_render_in_every_locale_and_scheme() {
         &revision,
         &AtomicI32::new(0),
     );
-    assert_eq!(w.get_page(), crate::ui::Page::Welcome);
+    assert_eq!(
+        w.global::<crate::ui::ViewState>().get_page(),
+        crate::ui::Page::Welcome
+    );
 }
 
 #[test]
 fn every_translation_has_all_messages_and_format_arguments() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = std::fs::read_to_string(root.join("ui/installer.slint")).unwrap();
+    fn sources(dir: &Path) -> String {
+        let mut source = String::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                source.push_str(&sources(&path));
+            } else if path.extension().is_some_and(|ext| ext == "slint") {
+                source.push_str(&std::fs::read_to_string(path).unwrap());
+            }
+        }
+        source
+    }
+    let source = sources(&root.join("ui"));
     let keys: std::collections::BTreeSet<_> = source
         .split("@tr(\"")
         .skip(1)

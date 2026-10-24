@@ -1,0 +1,77 @@
+import { Button } from "std-widgets.slint";
+import { SectionTitle } from "../widgets/text.slint";
+import { WarningMark } from "../widgets/icons.slint";
+
+// Asks the user before the installer ends processes it needs to stop.
+export component Prompt inherits Rectangle {
+    in property <color> foreground;
+    in property <brush> background-color;
+    in property <brush> alternate-background;
+    in property <brush> border;
+    in property <color> warning;
+    in property <bool> privileged;
+    in property <bool> vc-runtime;
+    in property <string> processes;
+    callback cancel();
+    callback confirm();
+    background: #00000066;
+    TouchArea { }
+    Rectangle {
+        width: 440px;
+        height: layout.preferred-height;
+        border-radius: 8px;
+        background: root.background-color;
+        border-width: 1px;
+        border-color: root.border;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000055;
+        layout := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                WarningMark {
+                    warning: root.warning;
+                }
+                SectionTitle {
+                    foreground: root.foreground;
+                    text: root.vc-runtime ? @tr("Visual C++ runtime unavailable") : root.privileged ? @tr("Administrator permission declined") : @tr("Some programs are still running");
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.vc-runtime ? @tr("Continue without the Visual C++ runtime? Some cores and the service may not start.") : root.privileged ? @tr("Continue uninstalling without removing these service or machine integrations?") : @tr("Setup needs to close these programs to continue.");
+                color: root.foreground;
+                wrap: word-wrap;
+            }
+            if !root.vc-runtime: Rectangle {
+                border-radius: 4px;
+                background: root.alternate-background;
+                height: list.preferred-height;
+                list := VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.processes;
+                        wrap: word-wrap;
+                        color: root.foreground;
+                        font-size: 12px;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button {
+                    text: @tr("Cancel setup");
+                    clicked => { root.cancel(); }
+                }
+                Button {
+                    text: root.vc-runtime ? @tr("Continue") : root.privileged ? @tr("Continue uninstalling") : @tr("Close and continue");
+                    primary: true;
+                    clicked => { root.confirm(); }
+                }
+            }
+        }
+    }
+}

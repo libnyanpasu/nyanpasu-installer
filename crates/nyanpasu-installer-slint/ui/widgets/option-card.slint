@@ -1,0 +1,69 @@
+import { Dim } from "../widgets/text.slint";
+import { Shield } from "../widgets/icons.slint";
+
+// A radio choice drawn as a card, so each option can carry an explanation.
+export component OptionCard inherits Rectangle {
+    in property <color> foreground;
+    in property <brush> accent-background;
+    in property <brush> background-color;
+    in property <brush> control-background;
+    in property <brush> border;
+    in property <string> title;
+    in property <string> description;
+    in property <bool> selected;
+    in property <bool> elevated;
+    in property <bool> enabled: true;
+    callback clicked;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.title;
+    accessible-description: root.description;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    border-radius: 6px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? root.accent-background : root.border;
+    background: touch.has-hover && !root.selected ? root.control-background.with-alpha(0.7) : root.control-background;
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: root.selected ? 5px : 1px;
+                border-color: root.selected ? root.accent-background : root.foreground.with-alpha(0.55);
+                background: root.background-color;
+            }
+        }
+        VerticalLayout {
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: root.title;
+                    color: root.foreground;
+                    font-weight: 600;
+                }
+                if root.elevated: VerticalLayout {
+                    alignment: center;
+                    Shield {
+                        accent-background: root.accent-background;
+                    }
+                }
+            }
+            Dim {
+                foreground: root.foreground;
+                text: root.description;
+            }
+        }
+    }
+}

@@ -1,0 +1,35 @@
+export component Banner inherits Rectangle {
+    in property <brush> banner-background;
+    in property <string> title;
+    in property <string> subtitle;
+    height: 72px;
+    background: root.banner-background;
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../icon.png");
+                width: 40px;
+                height: 40px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: white;
+                font-size: 18px;
+                font-weight: 600;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: #ffffffcc;
+                font-size: 12px;
+            }
+        }
+    }
+}

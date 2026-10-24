@@ -1,0 +1,90 @@
+import { Button, ComboBox, Palette } from "std-widgets.slint";
+import { Footer } from "../widgets/footer.slint";
+import { Brand } from "../theme.slint";
+import { ViewState, ViewCallbacks } from "../state.slint";
+import { Dim, Link } from "../widgets/text.slint";
+
+export component WelcomePage inherits Rectangle {
+    VerticalLayout {
+        padding: 32px;
+        spacing: 8px;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../icon.png");
+                width: 96px;
+                height: 96px;
+            }
+        }
+        Rectangle {
+            height: 8px;
+        }
+        Text {
+            text: @tr("Install {}", ViewState.product);
+            color: Palette.foreground;
+            font-size: 24px;
+            font-weight: 600;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        Dim {
+            foreground: Palette.foreground;
+            text: @tr("Version {}", ViewState.version);
+            font-size: 13px;
+            horizontal-alignment: center;
+        }
+        Rectangle {
+            height: 12px;
+        }
+        Dim {
+            foreground: Palette.foreground;
+            text: @tr("Install location: {}", ViewState.install-dir);
+            horizontal-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        if ViewState.has-license: VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            Dim {
+                foreground: Palette.foreground;
+                text: @tr("By installing, you agree to the GNU GPL v3.0 license");
+                horizontal-alignment: center;
+            }
+            Link {
+                accent-background: Palette.accent-background;
+                accent: Brand.accent;
+                text: @tr("View license");
+                font-size: 12px;
+                horizontal-alignment: center;
+                enabled: ViewState.can-license;
+                clicked => { ViewCallbacks.show-license(); }
+            }
+        }
+    }
+}
+
+export component WelcomeFooter inherits Footer {
+    alternate-background: Palette.alternate-background;
+    border: Palette.border;
+    ComboBox {
+        model: ViewState.languages;
+        enabled: ViewState.can-language;
+        current-index <=> ViewState.language;
+        width: 140px;
+        selected => { ViewCallbacks.language-selected(self.current-index); }
+    }
+    Rectangle { }
+    Button {
+        text: @tr("Customize");
+        enabled: ViewState.can-customize;
+        clicked => { ViewCallbacks.customize(); }
+    }
+    Button {
+        text: ViewState.primary-text;
+        enabled: ViewState.can-primary;
+        primary: true;
+        clicked => { ViewCallbacks.install(); }
+    }
+}

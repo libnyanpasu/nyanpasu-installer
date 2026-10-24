@@ -1,0 +1,25 @@
+import { ViewCallbacks, ViewState } from "../state.slint";
+import { Button, Palette, TextEdit } from "std-widgets.slint";
+import { Footer } from "../widgets/footer.slint";
+
+export component LicensePage inherits Rectangle {
+    VerticalLayout {
+        padding: 16px;
+        TextEdit {
+            text: ViewState.license-text;
+            read-only: true;
+            font-size: 12px;
+        }
+    }
+}
+
+export component LicenseFooter inherits Footer {
+    alternate-background: Palette.alternate-background;
+    border: Palette.border;
+    Rectangle { }
+    Button {
+        text: @tr("Back");
+        enabled: ViewState.can-back;
+        clicked => { ViewCallbacks.back(); }
+    }
+}

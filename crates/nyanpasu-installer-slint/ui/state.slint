@@ -1,0 +1,90 @@
+import { Page, Existing, Step } from "types.slint";
+
+// Snapshot properties and local, editable UI state.
+export global ViewState {
+    in property <Page> page;
+    in property <string> version;
+    in property <string> product;
+    in property <string> primary-text;
+    in property <bool> can-primary;
+    in property <bool> can-back;
+    in property <bool> can-customize;
+    in property <bool> can-language;
+    in property <bool> can-scope;
+    in property <bool> scope-user;
+    in property <bool> scope-machine;
+    in property <bool> can-directory;
+    in property <bool> location-locked;
+    in property <bool> directory-unwritable;
+    in property <bool> can-desktop;
+    in property <bool> can-launch;
+    in property <bool> can-remove;
+    in property <bool> can-cancel;
+    in property <bool> can-close;
+    in property <bool> can-finish;
+    in property <bool> has-license;
+    in property <bool> can-license;
+    in property <bool> can-maintenance;
+    in property <bool> offer-overwrite;
+    in property <bool> offer-uninstall-first;
+    in property <bool> offer-uninstall;
+    in property <bool> downgrade-denied;
+    in property <string> failure-title;
+    in property <string> log-path;
+    in-out property <string> interaction-error;
+    in property <[string]> languages;
+    in-out property <int> language;
+    // Options
+    in-out property <bool> per-machine;
+    in-out property <string> install-dir;
+    in-out property <bool> desktop-shortcut: true;
+    // Maintenance
+    in property <string> installed-version;
+    in property <Existing> existing;
+    in property <int> maintenance;
+    // Progress
+    in property <bool> uninstalling;
+    in property <float> progress;
+    in property <string> progress-detail;
+    in property <[Step]> steps;
+    in-out property <bool> show-log;
+    in property <string> log-text;
+    in property <bool> prompt-visible;
+    in property <bool> prompt-privileged;
+    in property <bool> prompt-vc-runtime;
+    in property <bool> reboot-required;
+    in property <string> prompt-id;
+    in property <string> prompt-processes;
+    // Result
+    in-out property <bool> launch-after: true;
+    in property <string> error-text;
+    // Uninstall
+    in-out property <bool> delete-data;
+    in property <string> license-text;
+
+    // Compact update window
+    in property <string> from-version;
+    in property <string> to-version;
+}
+
+// User actions handled by the Rust frontend bridge.
+export global ViewCallbacks {
+    callback language-selected(int);
+    callback customize();
+    callback install();
+    callback back();
+    callback browse();
+    callback show-license();
+    callback proceed();
+    callback uninstall();
+    callback cancel();
+    callback prompt-answered(bool);
+    callback finish();
+    callback copy-details();
+    callback scope-selected(bool);
+    callback directory-edited(string);
+    callback maintenance-selected(int);
+    callback desktop-changed(bool);
+    callback launch-changed(bool);
+    callback remove-changed(bool);
+}
