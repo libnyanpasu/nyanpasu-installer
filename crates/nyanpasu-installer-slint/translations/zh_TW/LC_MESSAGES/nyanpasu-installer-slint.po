@@ -162,8 +162,17 @@ msgstr "隱藏詳細資訊"
 msgid "Show details"
 msgstr "顯示詳細資訊"
 
-msgid "Copy details"
-msgstr "複製詳細資訊"
+msgid "Details"
+msgstr "詳細資訊"
+
+msgid "Open log location"
+msgstr "開啟記錄檔位置"
+
+msgid "Copy"
+msgstr "複製"
+
+msgid "Copied"
+msgstr "已複製"
 
 msgid "Cancel"
 msgstr "取消"

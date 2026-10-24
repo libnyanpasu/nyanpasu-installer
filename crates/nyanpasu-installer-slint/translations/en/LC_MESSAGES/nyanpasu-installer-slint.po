@@ -162,8 +162,17 @@ msgstr "Hide details"
 msgid "Show details"
 msgstr "Show details"
 
-msgid "Copy details"
-msgstr "Copy details"
+msgid "Details"
+msgstr "Details"
+
+msgid "Open log location"
+msgstr "Open log location"
+
+msgid "Copy"
+msgstr "Copy"
+
+msgid "Copied"
+msgstr "Copied"
 
 msgid "Cancel"
 msgstr "Cancel"

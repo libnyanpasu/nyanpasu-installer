@@ -1,15 +1,17 @@
 import { Link, Dim } from "../widgets/text.slint";
 import { ViewCallbacks, ViewState } from "../state.slint";
-import { Button, Palette, ProgressIndicator, TextEdit } from "std-widgets.slint";
+import { Button, Palette, ProgressIndicator } from "std-widgets.slint";
 import { Footer } from "../widgets/footer.slint";
 import { Brand } from "../theme.slint";
 import { StepItem } from "../widgets/step-item.slint";
+import { Details } from "../widgets/details.slint";
 
 export component ProgressPage inherits Rectangle {
     VerticalLayout {
         padding: 24px;
         spacing: 10px;
-        alignment: start;
+        // The steps sit at the top; the details fill the page.
+        alignment: ViewState.show-log ? stretch : start;
         ProgressIndicator {
             progress: ViewState.progress;
         }
@@ -31,24 +33,9 @@ export component ProgressPage inherits Rectangle {
                 step: step;
             }
         }
-        if ViewState.show-log: Dim {
-            foreground: Palette.foreground;
-            text: ViewState.log-path; wrap: no-wrap; overflow: elide;
-        }
-        if ViewState.show-log: TextEdit {
-            // Preserve the user's scroll position; follow only from the old bottom.
-            property <length> previous-bottom;
-            changed content-height => {
-                if self.content-y <= self.previous-bottom + 2px {
-                    self.content-y = min(0px, self.visible-height - self.content-height);
-                }
-                self.previous-bottom = min(0px, self.visible-height - self.content-height);
-            }
+        if ViewState.show-log: Details {
             text: ViewState.log-text;
-            read-only: true;
-            font-size: 12px;
             font-family: ViewState.monospace-font;
-            height: 200px;
         }
     }
 }
@@ -62,10 +49,6 @@ export component ProgressFooter inherits Footer {
             text: ViewState.show-log ? @tr("Hide details") : @tr("Show details");
             clicked => { ViewState.show-log = !ViewState.show-log; }
         }
-    }
-    Button {
-        text: @tr("Copy details");
-        clicked => { ViewCallbacks.copy-details(); }
     }
     Rectangle { }
     Button {

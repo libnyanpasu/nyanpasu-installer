@@ -87,7 +87,9 @@ export global ViewCallbacks {
     callback cancel();
     callback prompt-answered(bool);
     callback finish();
-    callback copy-details();
+    // Whether the clipboard took the details.
+    callback copy-details() -> bool;
+    callback show-log-file();
     callback scope-selected(bool);
     callback directory-edited(string);
     callback maintenance-selected(int);

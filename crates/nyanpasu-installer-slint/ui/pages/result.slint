@@ -1,11 +1,12 @@
-import { Link, Dim, SectionTitle } from "../widgets/text.slint";
-import { Button, CheckBox, Palette, TextEdit } from "std-widgets.slint";
+import { Link, Dim } from "../widgets/text.slint";
+import { Button, CheckBox, Palette } from "std-widgets.slint";
 import { Footer } from "../widgets/footer.slint";
 import { Brand } from "../theme.slint";
 import { Page } from "../types.slint";
 import { Texts } from "../texts.slint";
 import { ViewState, ViewCallbacks } from "../state.slint";
 import { Badge } from "../widgets/icons.slint";
+import { Details, LogView } from "../widgets/details.slint";
 
 export component ResultPage inherits Rectangle {
     if ViewState.page == Page.finished && !ViewState.show-log: VerticalLayout {
@@ -81,26 +82,18 @@ export component ResultPage inherits Rectangle {
             font-size: 13px;
             horizontal-alignment: center;
         }
-        TextEdit {
+        LogView {
             text: ViewState.error-text;
-            read-only: true;
-            font-size: 12px;
             height: 120px;
         }
     }
 
     if (ViewState.page == Page.finished || ViewState.page == Page.failed) && ViewState.show-log: VerticalLayout {
         padding: 24px;
-        spacing: 10px;
-        SectionTitle {
-            foreground: Palette.foreground;
-            text: ViewState.page == Page.failed ? ViewState.failure-title : @tr("Finish");
+        Details {
+            text: ViewState.log-text;
+            font-family: ViewState.monospace-font;
         }
-        Dim {
-            foreground: Palette.foreground;
-            text: ViewState.log-path; wrap: no-wrap; overflow: elide;
-        }
-        TextEdit { text: ViewState.log-text; read-only: true; font-size: 12px; font-family: ViewState.monospace-font; }
     }
 }
 
@@ -113,10 +106,6 @@ export component FailedFooter inherits Footer {
             text: ViewState.show-log ? @tr("Hide details") : @tr("Show details");
             clicked => { ViewState.show-log = !ViewState.show-log; }
         }
-    }
-    Button {
-        text: @tr("Copy details");
-        clicked => { ViewCallbacks.copy-details(); }
     }
     Rectangle { }
     Button {
@@ -137,7 +126,6 @@ export component FinishedFooter inherits Footer {
             clicked => { ViewState.show-log = !ViewState.show-log; }
         }
     }
-    Button { text: @tr("Copy details"); clicked => { ViewCallbacks.copy-details(); } }
     Rectangle { }
     Button {
         text: @tr("Finish");

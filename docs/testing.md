@@ -477,3 +477,13 @@ Not run: switching to battery or toggling energy saver while the window is open,
 the transparency-effects switch, and dragging on 1903+/22000, where the accent
 policy is known to lag.
 
+
+## Card N — Details on a card, copied from where they are shown
+
+The progress, finished and failed pages show their details on a WinUI card under a
+"Details" title, with "Open log location" and "Copy" beside it; the footers keep only
+the details toggle and the primary action, and the log path is no longer shown.
+Previews in all six locales and both schemes keep their size, and the longest labels
+(ja, ru) fit on the title row. The progress page's details fill the content layer.
+Not run: clicking either button in a real window (the clipboard and Explorer are not
+reachable from the headless render test).

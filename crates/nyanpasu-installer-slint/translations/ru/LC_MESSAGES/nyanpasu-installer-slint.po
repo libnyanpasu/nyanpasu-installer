@@ -162,8 +162,17 @@ msgstr "Скрыть подробности"
 msgid "Show details"
 msgstr "Подробности"
 
-msgid "Copy details"
+msgid "Details"
+msgstr "Подробности"
+
+msgid "Open log location"
+msgstr "Открыть папку журнала"
+
+msgid "Copy"
 msgstr "Копировать"
+
+msgid "Copied"
+msgstr "Скопировано"
 
 msgid "Cancel"
 msgstr "Отмена"

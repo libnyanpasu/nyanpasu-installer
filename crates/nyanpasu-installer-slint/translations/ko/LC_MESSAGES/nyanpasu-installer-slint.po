@@ -162,8 +162,17 @@ msgstr "세부 정보 숨기기"
 msgid "Show details"
 msgstr "세부 정보 표시"
 
-msgid "Copy details"
-msgstr "세부 정보 복사"
+msgid "Details"
+msgstr "세부 정보"
+
+msgid "Open log location"
+msgstr "로그 위치 열기"
+
+msgid "Copy"
+msgstr "복사"
+
+msgid "Copied"
+msgstr "복사됨"
 
 msgid "Cancel"
 msgstr "취소"

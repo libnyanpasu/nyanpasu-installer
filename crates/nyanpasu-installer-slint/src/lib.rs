@@ -401,25 +401,42 @@ fn wire(view: &View, commands: &Commands) {
     });
     let weak = w.as_weak();
     w.global::<ui::ViewCallbacks>().on_copy_details(move || {
-        if let Some(w) = weak.upgrade() {
-            let text = format!(
-                "{}\n{}\n{}\n{}",
-                w.global::<ui::ViewState>().get_failure_title(),
-                w.global::<ui::ViewState>().get_error_text(),
-                w.global::<ui::ViewState>().get_log_path(),
-                w.global::<ui::ViewState>().get_log_text()
-            );
-            if let Err(error) = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+        let Some(w) = weak.upgrade() else {
+            return false;
+        };
+        let text = format!(
+            "{}\n{}\n{}\n{}",
+            w.global::<ui::ViewState>().get_failure_title(),
+            w.global::<ui::ViewState>().get_error_text(),
+            w.global::<ui::ViewState>().get_log_path(),
+            w.global::<ui::ViewState>().get_log_text()
+        );
+        match arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+            Ok(()) => true,
+            Err(error) => {
                 w.global::<ui::ViewState>().set_interaction_error(
                     w.global::<ui::Texts>()
                         .invoke_action_error(error.to_string().into()),
                 );
+                false
             }
         }
     });
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let weak = w.as_weak();
+        let log_commands = commands.clone();
+        w.global::<ui::ViewCallbacks>().on_show_log_file(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let path =
+                std::path::PathBuf::from(w.global::<ui::ViewState>().get_log_path().as_str());
+            let _ = log_commands.0.send(Box::new(move |_| {
+                dialog::show_in_folder(&path).map_err(|e| e.to_string())
+            }));
+        });
         let weak = w.as_weak();
         let commands = commands.clone();
         w.global::<ui::ViewCallbacks>().on_browse(move || {

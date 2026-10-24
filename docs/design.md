@@ -214,6 +214,8 @@ pub trait Plugin {
 
 **亚克力背景**：Windows 10 1803（build 17134）到 Windows 11 21H2（build 22000）没有系统 Mica，改用未公开的窗口合成属性（`SetWindowCompositionAttribute` 的 `ACCENT_ENABLE_ACRYLICBLURBEHIND`），底层透明，色调为底色的 80%（深色 `#202020`、浅色 `#F3F3F3`），文字对比度与纯色底一致。这个接口不读“透明效果”开关，所以关闭该开关时安装器自己不开亚克力；高对比度同样不开。亚克力实时模糊，比只采样一次壁纸的 Mica 耗电，因此用电池供电，或开着节电模式（Windows 11 24H2 起叫节能模式，`GetSystemPowerStatus` 用同一个标志报告）时改用纯色底。安装器订阅 `GUID_ACDC_POWER_SOURCE` 与 `GUID_POWER_SAVING_STATUS`（`PowerSettingRegisterNotification` 回调，不建隐藏窗口），插拔电源或切换节能时随时切换；先把亚克力设好再让底层变透明，避免窗口透出背后内容。Mica 不受电源影响：系统在节能模式下会自己改画纯色。已知限制：该接口在 Windows 10 1903 及以上和 Windows 11 22000 上拖动窗口时会卡顿（window-vibrancy 文档记载），本机（build 26300）只能强制走该路径验证效果，无法复现这两个版本的卡顿。
 
+**详细信息**：进度页、完成页与失败页展开后显示同一个“详细信息”区：标题行右侧是两个 WinUI 次要按钮（无底色，悬停时 `SubtleFillColorSecondary`），“打开日志所在位置”用 `SHOpenFolderAndSelectItems` 在资源管理器中选中日志文件，“复制”复制失败标题、错误、日志路径与日志全文，成功后两秒内显示“已复制”。复制只在展开后出现，底部按钮栏只保留展开开关和主要操作；日志路径不再直接显示。日志放在卡片上（`CardBackgroundFillColorDefault`、`CardStrokeColorDefault`、4px 圆角），不用 std `TextEdit`：后者的输入框底色不透明，盖在 Mica 内容层上很突兀。复制按钮常显而非悬停才出现，键盘和触屏用户也能找到。
+
 ### 6.2 系统集成
 
 | NSIS 行为                                                                                                                                                                                                                                                      | 新安装器                                                          |
@@ -273,7 +275,7 @@ Session 合并同一步骤的 Progress 和 Downloading（17 ms）；步骤首次
 磁盘保留原始 typed 诊断格式；GUI 的日志、步骤和进度细节由同一快照本地化。
 
 Slint 将依赖缩进显示为复用的无全局依赖 StepItem；下载子项显示简短百分比，
-进度条下方与详细日志显示完整的字节进度。TextEdit 在原本位于底部时跟随新增文本，
+进度条下方与详细日志显示完整的字节进度。日志卡片在原本位于底部时跟随新增文本，
 用户向上滚动后保持位置；保留只读选择与复制功能。
 六语言共享纯 Rust 数字格式函数，不增加依赖：单位由总量决定（未知则由当前量决定），
 小于 1024 用整数 B，之后依次 KiB/MiB/GiB、保留一位小数，两个量共用单位。

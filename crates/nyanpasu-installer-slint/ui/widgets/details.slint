@@ -1,0 +1,122 @@
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Fluent } from "../theme.slint";
+import { ViewCallbacks } from "../state.slint";
+import { SectionTitle } from "text.slint";
+
+// WinUI's subtle button: no fill until hovered, an outlined icon and a label.
+component SubtleButton inherits Rectangle {
+    in property <string> text;
+    // A 16×16 outline, in SVG path syntax.
+    in property <string> icon;
+    callback clicked;
+    height: 32px;
+    horizontal-stretch: 0;
+    border-radius: 4px;
+    background: touch.pressed ? Fluent.subtle-pressed : touch.has-hover ? Fluent.subtle-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 16px;
+                height: 16px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: root.icon;
+                stroke: Palette.foreground;
+                stroke-width: 1px;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Palette.foreground;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Read-only text on a card, which WinUI lays over the content layer. It keeps
+// the newest line in view unless the user has scrolled up.
+export component LogView inherits Rectangle {
+    in property <string> text;
+    in property <string> font-family;
+    property <length> previous-bottom;
+    background: Fluent.card;
+    border-width: 1px;
+    border-color: Fluent.stroke;
+    border-radius: 4px;
+    min-height: 80px;
+    vertical-stretch: 1;
+    scroll := ScrollView {
+        x: 12px;
+        y: 8px;
+        width: parent.width - 24px;
+        height: parent.height - 16px;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, input.preferred-height);
+        changed content-height => {
+            if self.content-y <= root.previous-bottom + 2px {
+                self.content-y = min(0px, self.visible-height - self.content-height);
+            }
+            root.previous-bottom = min(0px, self.visible-height - self.content-height);
+        }
+        input := TextInput {
+            text: root.text;
+            read-only: true;
+            single-line: false;
+            wrap: word-wrap;
+            font-size: 12px;
+            font-family: root.font-family;
+            color: Palette.foreground;
+            selection-background-color: Palette.selection-background;
+            selection-foreground-color: Palette.selection-foreground;
+        }
+    }
+}
+
+// The details a page reveals on request, with what to do with them alongside.
+export component Details inherits VerticalLayout {
+    in property <string> text;
+    in property <string> font-family;
+    property <bool> copied;
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 4px;
+        SectionTitle {
+            foreground: Palette.foreground;
+            text: @tr("Details");
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        SubtleButton {
+            text: @tr("Open log location");
+            icon: "M 1.5 4 Q 1.5 2.5 3 2.5 L 6 2.5 L 7.5 4 L 13 4 Q 14.5 4 14.5 5.5 L 14.5 12 Q 14.5 13.5 13 13.5 L 3 13.5 Q 1.5 13.5 1.5 12 Z";
+            clicked => { ViewCallbacks.show-log-file(); }
+        }
+        SubtleButton {
+            text: root.copied ? @tr("Copied") : @tr("Copy");
+            icon: root.copied ? "M 2.5 8.5 L 6 12 L 13.5 4.5" : "M 6.5 4.5 L 12.5 4.5 Q 13.5 4.5 13.5 5.5 L 13.5 13.5 Q 13.5 14.5 12.5 14.5 L 6.5 14.5 Q 5.5 14.5 5.5 13.5 L 5.5 5.5 Q 5.5 4.5 6.5 4.5 Z M 3.5 11.5 L 3.5 2.5 Q 3.5 1.5 4.5 1.5 L 10.5 1.5";
+            clicked => { root.copied = ViewCallbacks.copy-details(); }
+        }
+    }
+    LogView {
+        text: root.text;
+        font-family: root.font-family;
+    }
+    Timer {
+        interval: 2s;
+        running: root.copied;
+        triggered => { root.copied = false; }
+    }
+}
