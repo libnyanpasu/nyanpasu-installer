@@ -127,11 +127,17 @@ fn vc_pack_embeds_auxiliary_and_excludes_it_from_requirement_scan() {
     );
     let redist = dir.path().join("redist.exe");
     write(&redist, imported_pe("vcruntime140.dll", 99));
-    assert!(matches!(
-        pack::pack(&args),
-        Err(pack::Error::ValidateVcRedist)
-    ));
-    args.vc_redist = Some(VcRedistSource::Embed(redist));
+    // Downloaded unless asked to embed.
+    let downloaded = pack::pack(&args).unwrap();
+    assert_eq!(downloaded.manifest.vc_redist, Some(VcRedistMode::Download));
+    assert!(
+        downloaded
+            .manifest
+            .entries
+            .iter()
+            .all(|e| !e.path.starts_with("__aux/"))
+    );
+    args.vc_redist = VcRedistSource::Embed(redist);
     let packed = pack::pack(&args).unwrap();
     assert_eq!(
         packed.manifest.vc_runtime.unwrap().minimum,
@@ -145,18 +151,7 @@ fn vc_pack_embeds_auxiliary_and_excludes_it_from_requirement_scan() {
             .iter()
             .any(|e| e.kind == EntryKind::VcRedist)
     );
-    args.vc_redist = Some(VcRedistSource::Download);
-    let packed = pack::pack(&args).unwrap();
-    assert_eq!(packed.manifest.vc_redist, Some(VcRedistMode::Download));
-    assert!(
-        !packed
-            .manifest
-            .entries
-            .iter()
-            .any(|e| e.kind == EntryKind::VcRedist)
-    );
     write(&args.installer_config, "[vc-runtime]\nskip = true\n");
-    args.vc_redist = None;
     assert!(pack::pack(&args).unwrap().manifest.vc_runtime.is_none());
 }
 
@@ -251,7 +246,7 @@ fn fixture() -> (TempDir, PackArgs) {
         app_dir: dir.path().join("app"),
         stub: dir.path().join("stub.exe"),
         webview2: WebView2Source::Download,
-        vc_redist: None,
+        vc_redist: pack::VcRedistSource::Download,
         webview2_bootstrapper: None,
         out: dir.path().join("out"),
         sign_command: None,

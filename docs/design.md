@@ -243,7 +243,7 @@ pub trait Plugin {
 - bundler 用 `object` 解析每个 **InstalledFile** PE（包括资源目录中的 DLL 与生成的卸载器），匹配不区分大小写的 `vcruntime140*.dll`、`msvcp140*.dll`、`concrt140.dll`、`vcomp140.dll` 导入。最低版本取所有匹配文件的 `14.<MinorLinkerVersion>.0.0` 最大值，架构取目标 triple；非 PE 不参与，损坏的 PE 拒绝打包。已发布 rc.2 的 x64 载荷导出最低 `14.51.0.0`。
 - manifest 增加可选 `VcRuntimeRequirement { minimum: Version, architecture }` 与来源；四段版本按数字比较，接受 `major.minor[.build[.revision]]`。载荷/locator 格式由 3 升为 **4**，旧布局拒绝；卸载 record JSON 保持 2，运行库不属于卸载文件。
 - `[vc-runtime] minimum` 仅允许提高已检测的依赖下限，降低时报错；未检测到导入时不会凭空创建依赖。`skip = true` 显式禁用。没有依赖时不带 redist、不联网、不提权。
-- 完整安装器 CI 传 `--vc-redist embed=<vc_redist.<arch>.exe>`，文件是辅助条目 `VcRedist`，只在临时目录展开。updater 传 `--vc-redist download`，通过与 WebView2 共享的 WinINet 流式下载 port 获取；发现依赖却没有提供来源时打包报错，避免默默生成不可离线使用的完整安装器。bundler 不联网。
+- 默认按需下载（`--vc-redist download`，即不传该参数）：缺失或过旧时才通过与 WebView2 共享的 WinINet 流式下载 port 获取，大多数机器已经装有运行库，安装包因此少带约 18.8 MB（本身已压缩、无法再压缩，见 benchmark `compression.md`）。只有显式传 `--vc-redist embed=<vc_redist.<arch>.exe>` 才内嵌，通常与 `--webview2 fixed` 一起用于离线变体；内嵌文件是辅助条目 `VcRedist`，只在临时目录展开。bundler 不联网。
 - 来源：[Microsoft Learn：Latest supported Visual C++ Redistributable downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)。永久 v14 链接为 `https://aka.ms/vc14/vc_redist.x64.exe`、`https://aka.ms/vc14/vc_redist.arm64.exe`。2026-10-24 主机 `curl -I -L` 验证两个链接均经 `/vs/18/release/` 重定向到 `download.visualstudio.microsoft.com` 并返回 **200**；不把当前具体版本 URL 固化。Microsoft 要求 redistributable 版本不低于构建工具版本。
 - 检测 HKLM **32 位视图** `SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\<x64|arm64>`：`Installed=1`，读取 DWORD `Major/Minor/Bld/Rbld`，缺失或非法值报告错误。移植 `nyanpasu-windows-dependencies/src/dependency.rs::visual_cpp_runtime` 的逻辑，避免该 crate 的 Windows 0.100 / WinRT 依赖进入静态 CRT stub；本工程沿用 Windows 0.62。
 - 安装和 `/UPDATE` 都检测；足够新则记录版本并跳过。缺失/过旧时先验证 WinVerifyTrust Authenticode 信任及已验证签署证书的组织字段严格等于 **Microsoft Corporation**，然后通过自己的 `InstallVcRuntime` 提权任务运行 `/install /quiet /norestart`。未提权只请求一次自提权；已提权在进程内执行，不让 redist 自行触发第二次 UAC。提权端再次验证并保持只允许读共享的文件句柄直到子进程结束，防止验证后替换文件。
@@ -314,7 +314,7 @@ nyanpasu-bundler pack
   --app-dir backend/target/x86_64-pc-windows-msvc/release
   --stub <nyanpasu-installer.exe>
   --webview2 embed|download|fixed[=<dir>]
-  [--vc-redist embed=<path-to-redist>|download]
+  [--vc-redist download|embed=<path-to-redist>]   # 默认 download
   --out <dir>
   [--sign-command "<template with {file}>"]
   [--updater-zip]

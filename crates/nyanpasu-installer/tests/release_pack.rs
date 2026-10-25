@@ -85,7 +85,7 @@ fn main() { std::hint::black_box(&MARKER); }
         app_dir: root.into(),
         stub,
         webview2: WebView2Source::Fixed(None),
-        vc_redist: None,
+        vc_redist: pack::VcRedistSource::Download,
         webview2_bootstrapper: None,
         out: root.join("out"),
         sign_command: None,

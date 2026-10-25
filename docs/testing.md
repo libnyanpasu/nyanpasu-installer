@@ -318,6 +318,9 @@ and evidence directory. Preparation hashes read-only release inputs, passes
 `--vc-redist embed=<path>` and asserts the bundler reports **14.51.0.0 (x64)**.
 The runtime installer is auxiliary and excluded from installed file hashes and
 uninstall records. For the updater-sized alternative pass `--vc-mode download`.
+The bundler itself now downloads by default and embeds only when asked (see the
+design); the script keeps embedding because the Sandbox runs without a network
+and without the runtime.
 No runtime installer or real-product executable is executed on the host.
 
 `production.ps1` no longer copies CRT DLLs into System32. In `update`/`tauri1`,

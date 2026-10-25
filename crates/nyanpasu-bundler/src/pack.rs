@@ -90,9 +90,10 @@ pub struct PackArgs {
     /// Pre-downloaded bootstrapper, required for embed only.
     #[arg(long)]
     pub webview2_bootstrapper: Option<PathBuf>,
-    /// Required for a detected VC++ dependency: embed=<exe> or download.
-    #[arg(long)]
-    pub vc_redist: Option<VcRedistSource>,
+    /// Where a detected VC++ dependency comes from: download at install time, or
+    /// embed=<exe> for an offline setup, usually alongside `--webview2 fixed`.
+    #[arg(long, default_value = "download")]
+    pub vc_redist: VcRedistSource,
     /// Artifact directory (download artifacts use its nsis-updater subdirectory).
     #[arg(long)]
     pub out: PathBuf,
@@ -118,8 +119,8 @@ pub struct PackOutput {
 /// Each packaging failure identifies its stage and relevant path/value.
 #[derive(Debug, Snafu)]
 pub enum Error {
-    #[snafu(display("VC++ dependency requires --vc-redist embed=<exe> or download"))]
-    ValidateVcRedist,
+    #[snafu(display("expected download or embed=<exe>, got {value:?}"))]
+    ValidateVcRedist { value: String },
     #[snafu(display("cannot derive VC++ requirement: {source}"))]
     DeriveVcRuntime { source: crate::vc_runtime::Error },
     #[snafu(display("expected embed, download, fixed or fixed=<dir>, got {value:?}"))]
@@ -369,22 +370,20 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
     )
     .context(DeriveVcRuntimeSnafu)?;
     let vc_redist = if let Some(requirement) = vc_runtime {
-        Some(
-            match args.vc_redist.as_ref().ok_or(Error::ValidateVcRedist)? {
-                VcRedistSource::Download => VcRedistMode::Download,
-                VcRedistSource::Embed(source) => {
-                    let destination =
-                        format!("__aux/vc_redist.{}.exe", requirement.architecture.label());
-                    copy(source, &content.join(&destination))?;
-                    entries.push(digest(
-                        &content.join(&destination),
-                        &destination,
-                        EntryKind::VcRedist,
-                    )?);
-                    VcRedistMode::Embed
-                }
-            },
-        )
+        Some(match &args.vc_redist {
+            VcRedistSource::Download => VcRedistMode::Download,
+            VcRedistSource::Embed(source) => {
+                let destination =
+                    format!("__aux/vc_redist.{}.exe", requirement.architecture.label());
+                copy(source, &content.join(&destination))?;
+                entries.push(digest(
+                    &content.join(&destination),
+                    &destination,
+                    EntryKind::VcRedist,
+                )?);
+                VcRedistMode::Embed
+            }
+        })
     } else {
         None
     };
@@ -464,7 +463,7 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
     })
 }
 
-/// VC++ source selected explicitly by the release pipeline.
+/// VC++ runtime source: downloaded unless the release pipeline embeds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VcRedistSource {
     Embed(PathBuf),
@@ -480,6 +479,8 @@ impl FromStr for VcRedistSource {
             .strip_prefix("embed=")
             .filter(|v| !v.is_empty())
             .map(|p| Self::Embed(p.into()))
-            .ok_or(Error::ValidateVcRedist)
+            .ok_or_else(|| Error::ValidateVcRedist {
+                value: value.into(),
+            })
     }
 }
