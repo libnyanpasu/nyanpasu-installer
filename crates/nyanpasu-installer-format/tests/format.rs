@@ -44,6 +44,7 @@ fn manifest() -> InstallManifest {
                 kind: EntryKind::License,
             },
         ],
+        uninstaller: None,
     }
 }
 
@@ -339,4 +340,70 @@ fn uninstall_record_rejects_unknown_versions_and_unsafe_integration_identity() {
     let mut record = record;
     record.installer.integrations.protocols = vec!["../unrelated".into()];
     assert!(record.to_json().is_err());
+}
+
+/// A PE32+ whose `.nyanpld` section holds an unpatched locator.
+fn stub() -> Vec<u8> {
+    let mut bytes = vec![0; 0x400];
+    let put = |bytes: &mut Vec<u8>, at: usize, value: &[u8]| {
+        bytes[at..at + value.len()].copy_from_slice(value)
+    };
+    put(&mut bytes, 0, b"MZ");
+    put(&mut bytes, 0x3c, &0x80u32.to_le_bytes());
+    put(&mut bytes, 0x80, b"PE\0\0");
+    put(&mut bytes, 0x86, &1u16.to_le_bytes());
+    put(&mut bytes, 0x94, &0xf0u16.to_le_bytes());
+    put(&mut bytes, 0x98, &0x20bu16.to_le_bytes());
+    put(&mut bytes, 0x98 + 108, &16u32.to_le_bytes());
+    let section = 0x98 + 0xf0;
+    put(&mut bytes, section, b".nyanpld");
+    put(&mut bytes, section + 16, &0x200u32.to_le_bytes());
+    put(&mut bytes, section + 20, &0x200u32.to_le_bytes());
+    put(&mut bytes, 0x200, &EMPTY_PLACEHOLDER);
+    bytes
+}
+
+#[test]
+fn the_setup_head_rebuilds_the_signed_uninstaller() {
+    use nyanpasu_installer_format::uninstaller::{self, Error};
+    const CHECKSUM: usize = 0x98 + 64;
+    const CERTIFICATES: usize = 0x98 + 112 + 4 * 8;
+    let set = |bytes: &mut Vec<u8>, at: usize, value: u32| {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes())
+    };
+    // Signed as signtool would: a checksum and a certificate table ending the file.
+    let mut signed = stub();
+    set(&mut signed, CHECKSUM, 0x1234);
+    let len = signed.len() as u32;
+    set(&mut signed, CERTIFICATES, len);
+    set(&mut signed, CERTIFICATES + 4, 16);
+    signed.extend(*b"STUBCERTIFICATE!");
+    let (head, record) = uninstaller::head(&signed).unwrap();
+    assert_eq!(&head[CERTIFICATES..CERTIFICATES + 8], &[0; 8]);
+    // The setup: payload appended and located, then signed itself.
+    let mut setup = [head.clone(), b"PAYLOAD".to_vec()].concat();
+    Placeholder::patch(&mut setup, head.len() as u64, 7).unwrap();
+    set(&mut setup, CHECKSUM, 0x9999);
+    let len = setup.len() as u32;
+    set(&mut setup, CERTIFICATES, len);
+    set(&mut setup, CERTIFICATES + 4, 8);
+    setup.extend(*b"SETUPSIG");
+    let rebuilt = uninstaller::rebuild(&setup, &record).unwrap();
+    assert_eq!(rebuilt, signed);
+    assert_eq!(Placeholder::read(&rebuilt).unwrap().payload_len, 0);
+
+    // A changed byte, or a certificate table that does not end the stub, is refused.
+    setup[0x300] ^= 1;
+    assert!(matches!(
+        uninstaller::rebuild(&setup, &record),
+        Err(Error::VerifyHash)
+    ));
+    signed.push(0);
+    assert!(matches!(
+        uninstaller::head(&signed),
+        Err(Error::ReadCertificates { .. })
+    ));
+    // Unsigned stubs keep an empty certificate table entry.
+    let (_, unsigned) = uninstaller::head(&stub()).unwrap();
+    assert_eq!(unsigned.certificate_table, [0, 0]);
 }

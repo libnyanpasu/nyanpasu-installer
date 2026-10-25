@@ -1885,8 +1885,9 @@ fn format_interop_streams_auxiliaries_and_maps_policy_without_payload_duplicatio
         b"bootstrapper",
         b"new executable",
         b"new resource",
-        b"new stub",
     ];
+    // The setup writes the uninstaller from its own head, not from the stream.
+    let stub = b"new stub";
     let mut wire = format::InstallManifest {
         format_version: format::placeholder::FORMAT_VERSION,
         product_name: plan.manifest.product.name.clone(),
@@ -1901,13 +1902,18 @@ fn format_interop_streams_auxiliaries_and_maps_policy_without_payload_duplicatio
         webview2: format::WebView2Mode::Embed,
         installer: plan.manifest.plugins.installer_options(),
         entries: vec![],
+        uninstaller: Some(format::uninstaller::Uninstaller {
+            len: stub.len() as u64,
+            sha256: Sha256::digest(stub).into(),
+            checksum: 0,
+            certificate_table: [0, 0],
+        }),
     };
     for ((name, kind), bytes) in [
         ("license.txt", EntryKind::License),
         ("bootstrapper.exe", EntryKind::WebView2Bootstrapper),
         ("new.exe", EntryKind::InstalledFile),
         ("resources/item.dat", EntryKind::InstalledFile),
-        ("uninstall.exe", EntryKind::InstalledFile),
     ]
     .into_iter()
     .zip(contents)
@@ -1944,12 +1950,14 @@ fn format_interop_streams_auxiliaries_and_maps_policy_without_payload_duplicatio
     assert_eq!(plan.manifest.install_mode, InstallMode::AllUsers);
     assert!(plan.manifest.has_license);
     assert_eq!(plan.manifest.files.len(), 3);
-    let mut payload = StreamPayload::new(PayloadReader::new(bytes.as_slice()).unwrap());
+    let mut payload = StreamPayload::new(PayloadReader::new(bytes.as_slice()).unwrap())
+        .with_uninstaller(move |output| output.write_all(stub));
     Engine::new(plugins::builtins())
         .execute(&plan, &mut world.context(), &mut payload)
         .unwrap();
     assert_eq!(world.webview.installs, [WebViewMode::Embed]);
     assert!(payload.finish().is_err()); // the format reader's consuming finish was used
+    assert_eq!(world.fs.bytes("/install/uninstall.exe").unwrap(), stub);
     let record =
         InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
             .unwrap();

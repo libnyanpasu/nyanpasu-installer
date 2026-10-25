@@ -46,6 +46,10 @@ impl Image {
     pub fn has_payload(&self) -> bool {
         self.locator.payload_len != 0
     }
+    /// The whole executable as mapped.
+    pub fn bytes(&self) -> &[u8] {
+        &self.map
+    }
     pub fn reader(
         self: &Arc<Self>,
     ) -> Result<PayloadReader<Reader>, nyanpasu_installer_format::payload::Error> {

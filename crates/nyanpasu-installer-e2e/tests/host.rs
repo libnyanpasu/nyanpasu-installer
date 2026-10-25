@@ -170,13 +170,7 @@ fn nsis_update(case: &Fixture, raw: &str, forwarded: &[&str]) {
     assert!(!case.install.join(old_main).exists());
     assert_eq!(
         sha256(&case.install.join("uninstall.exe")),
-        package
-            .manifest
-            .entries
-            .iter()
-            .find(|e| e.path == "uninstall.exe")
-            .unwrap()
-            .sha256
+        package.manifest.uninstaller.unwrap().sha256
     );
     assert_eq!(
         fs::read(case.install.join("user-notes.txt")).unwrap(),

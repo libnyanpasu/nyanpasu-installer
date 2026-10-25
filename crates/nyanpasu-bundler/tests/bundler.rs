@@ -336,13 +336,15 @@ fn end_to_end_all_variants_and_signing_order() {
         .concat()
     );
     assert!(files["helper.exe"].ends_with(b"FAKECERT"));
-    assert!(files["uninstall.exe"].ends_with(b"FAKECERT"));
-    assert_eq!(
-        Placeholder::read(&files["uninstall.exe"])
-            .unwrap()
-            .payload_len,
-        0
-    );
+    // Not in the payload: the setup's head, signed, rebuilt as the installer does.
+    assert!(!files.contains_key("uninstall.exe"));
+    let uninstaller = nyanpasu_installer_format::uninstaller::rebuild(
+        &fs::read(&output.setup).unwrap(),
+        &manifest.uninstaller.unwrap(),
+    )
+    .unwrap();
+    assert!(uninstaller.ends_with(b"FAKECERT"));
+    assert_eq!(Placeholder::read(&uninstaller).unwrap().payload_len, 0);
     assert!(
         manifest
             .entries

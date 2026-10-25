@@ -100,7 +100,7 @@
 
 ### 3.3 一个 exe 承担安装、更新、卸载
 
-- 载荷存在时为 setup；安装时把**不带载荷的已签名 stub** 作为普通文件 `uninstall.exe` 写入安装目录（打包时由 bundler 放进载荷，见 §5.3），因此卸载器与安装器是同一份代码、同一签名。
+- 载荷存在时为 setup；安装时把**不带载荷的已签名 stub** 作为普通文件 `uninstall.exe` 写入安装目录，因此卸载器与安装器是同一份代码、同一签名。和 NSIS 从安装器自身写出卸载器一样，载荷里不另存一份：setup 的开头就是这个已签名的 stub，安装时截出这一段，恢复 setup 签名改写过的 PE 校验和与证书表目录项（Authenticode 哈希不覆盖这两处），再把载荷定位区复原为未回填状态，得到与签名时逐字节相同的文件；manifest 记录它的长度、SHA-256 与这两个原值（`uninstaller` 字段，格式版本 5），安装时校验哈希。
 - `uninstall.exe` 运行时先把自己复制到 `%TEMP%` 并以原参数重新启动，再由临时副本删除安装目录（替代 NSIS 的 `_?=` 机制）；临时副本退出前用 `MoveFileEx(..., MOVEFILE_DELAY_UNTIL_REBOOT)` 或自删批处理清理自身（实施时二选一并测试）。
 
 ## 4. 生命周期与插件
@@ -189,7 +189,7 @@ pub trait Plugin {
 
 ### 5.3 载荷内容
 
-与当前 NSIS 相同：主程序、`externalBin` 全部 sidecar、`resources/` 目录、fixed 变体的 `WebView2/`；另加签名过的 `uninstall.exe`。文件集由 bundler 从 `tauri.conf.json` 读取（§7.1），不在第二处维护列表。
+与当前 NSIS 相同：主程序、`externalBin` 全部 sidecar、`resources/` 目录、fixed 变体的 `WebView2/`；另加签名过的 `uninstall.exe`（由 setup 自身的开头生成，不占载荷）。文件集由 bundler 从 `tauri.conf.json` 读取（§7.1），不在第二处维护列表。
 
 ## 6. NSIS 功能对齐
 
@@ -321,7 +321,7 @@ nyanpasu-bundler pack
 ```
 
 - 读取 `productName`、`version`、`identifier`、`mainBinaryName`、`publisher`/manufacturer、`externalBin`（按 target triple 加后缀，与 tauri-bundler 规则相同）、`resources`、`licenseFile`、图标、`allowDowngrades`、`installMode`，覆盖文件按 JSON merge patch 合并（与 `tauri -c` 相同语义），因此 nightly / fixed-webview2 的覆盖文件继续可用。
-- 步骤：校验输入 → 回填主程序中的 `__TAURI_BUNDLE_TYPE_VAR_*` 标记为 `NSS`（保持插件按 `windows-*-nsis` 查键的能力，与 tauri-bundler 一致；回填到复制出的文件，不改 `target/` 原件）→ 对 sidecar 与主程序执行签名命令（如配置）→ 生成签名过的裸 stub 作为 `uninstall.exe` → 压缩载荷 → 复制 stub、改写 PE 资源（图标、`VERSIONINFO` 的产品名与版本）→ 追加载荷并回填占位区 → 签名 setup.exe → 可选生成 `.nsis.zip`。
+- 步骤：校验输入 → 回填主程序中的 `__TAURI_BUNDLE_TYPE_VAR_*` 标记为 `NSS`（保持插件按 `windows-*-nsis` 查键的能力，与 tauri-bundler 一致；回填到复制出的文件，不改 `target/` 原件）→ 对 sidecar 与主程序执行签名命令（如配置）→ 复制 stub、改写 PE 资源（图标、`VERSIONINFO` 的产品名与版本），签名后作为卸载器，并清掉它的证书表目录项作为 setup 的开头（证书留在原处成为普通数据，签 setup 时签名工具不会把它当作已有签名）→ 压缩载荷 → 追加载荷并回填占位区 → 签名 setup.exe → 可选生成 `.nsis.zip`。
 - PE 资源改写用纯 Rust crate（候选 `editpe`，实施时先验证其能否在已有资源段上替换图标组与版本信息；不行则 stub 在编译期带通用资源，版本号只写进 manifest，并记录取舍）。
 - 输出文件名沿用当前约定：`Clash Nyanpasu_<ver>_<x64|arm64>-setup.exe`，`download` 模式的产物放 `nsis-updater/` 子目录，`.nsis.zip` 内是该 exe。保持现有上传改名、`updater-platforms.ts` 与 `central-publication.ts` 无需改动；“nsis”字样成为历史名称，在脚本注释中说明。
 - bundler 自身不调用网络。stub 是输入而不是 bundler 内嵌的二进制，所以修改安装器 UI 不需要重编 bundler，修改 bundler 也不需要重编 stub。

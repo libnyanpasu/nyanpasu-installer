@@ -137,7 +137,19 @@ pub(crate) fn run() -> Result<i32, Error> {
         };
         vc_auxiliary = Box::new(AuxiliaryReader(factory.clone()));
         auxiliary = Box::new(AuxiliaryReader(factory));
-        payload = Box::new(StreamPayload::new(reader));
+        let uninstaller = reader.manifest().uninstaller;
+        let mut stream = StreamPayload::new(reader);
+        if let Some(uninstaller) = uninstaller {
+            // The setup's own head, signed as the bundler signed it.
+            let head = image.clone();
+            stream = stream.with_uninstaller(move |output| {
+                let bytes =
+                    nyanpasu_installer_format::uninstaller::rebuild(head.bytes(), &uninstaller)
+                        .map_err(io::Error::other)?;
+                output.write_all(&bytes)
+            });
+        }
+        payload = Box::new(stream);
         let requested = args.elevated.as_ref().map(|c| c.scope).or(args.scope);
         let detected = detect::detect(
             &mut registry,

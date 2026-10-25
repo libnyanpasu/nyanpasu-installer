@@ -209,6 +209,8 @@ pub struct InstallManifest {
     pub installer: InstallerOptions,
     /// Contents follow in this exact order.
     pub entries: Vec<Entry>,
+    /// `uninstall.exe`, installed from the setup's own head rather than the payload.
+    pub uninstaller: Option<crate::uninstaller::Uninstaller>,
 }
 
 /// Manifest validation failures.
@@ -390,7 +392,12 @@ impl InstallManifest {
             &self.main_binary_name,
             &self.installer,
         )?;
-        validate_paths(self.entries.iter().map(|e| e.path.as_str()))?;
+        validate_paths(
+            self.entries
+                .iter()
+                .map(|e| e.path.as_str())
+                .chain(self.uninstaller.map(|_| crate::uninstaller::PATH)),
+        )?;
         self.total_len()?;
         Ok(())
     }

@@ -11,7 +11,7 @@ use std::{
 use clap::Args;
 use nyanpasu_installer_format::{
     Entry, EntryKind, InstallManifest, Placeholder, WebView2Mode, payload,
-    placeholder::FORMAT_VERSION, write_payload,
+    placeholder::FORMAT_VERSION, uninstaller, write_payload,
 };
 use sha2::{Digest, Sha256};
 use snafu::{ResultExt, Snafu};
@@ -146,6 +146,10 @@ pub enum Error {
     #[snafu(display("invalid stub locator: {source}"))]
     ReadLocator {
         source: nyanpasu_installer_format::placeholder::Error,
+    },
+    #[snafu(display("cannot prepare the signed uninstaller as the setup's head: {source}"))]
+    PrepareUninstaller {
+        source: nyanpasu_installer_format::uninstaller::Error,
     },
     #[snafu(display("input stub already contains a payload: {path:?}"))]
     ValidateBareStub { path: PathBuf },
@@ -338,10 +342,14 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
         sign(&content.join(file.destination))?;
     }
     sign(&main)?;
-    let uninstall = content.join("uninstall.exe");
+    // Signed on its own, then carried as the setup's head: the installer writes
+    // it back out as uninstall.exe, so the payload holds no second copy.
+    let uninstall = content.join(uninstaller::PATH);
     fs::write(&uninstall, &branded).context(WriteFileSnafu { path: &uninstall })?;
     sign(&uninstall)?;
-    let mut entries = Vec::with_capacity(files.len() + 1);
+    let signed = fs::read(&uninstall).context(ReadFileSnafu { path: &uninstall })?;
+    let (head, uninstaller) = uninstaller::head(&signed).context(PrepareUninstallerSnafu)?;
+    let mut entries = Vec::with_capacity(files.len());
     for file in &files {
         entries.push(digest(
             &content.join(&file.destination),
@@ -349,18 +357,14 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
             file.kind,
         )?);
     }
-    entries.push(digest(
-        &uninstall,
-        "uninstall.exe",
-        EntryKind::InstalledFile,
-    )?);
     use nyanpasu_installer_format::vc_runtime::{Architecture, VcRedistMode};
     let options = config::load_vc_runtime(&args.installer_config).context(LoadConfigSnafu)?;
     let vc_runtime = crate::vc_runtime::derive(
         entries
             .iter()
             .filter(|e| e.kind == EntryKind::InstalledFile)
-            .map(|e| content.join(&e.path)),
+            .map(|e| content.join(&e.path))
+            .chain([uninstall.clone()]),
         if architecture(&args.target)? == "x64" {
             Architecture::X64
         } else {
@@ -405,6 +409,7 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
         },
         installer,
         entries,
+        uninstaller: Some(uninstaller),
     };
     let payload_path = staging.path().join("payload.zst");
     let payload_file = File::create(&payload_path).context(WriteFileSnafu {
@@ -416,7 +421,7 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
     .context(BuildPayloadSnafu)?;
 
     let setup_path = staging.path().join(&filename);
-    let setup_bytes = branded;
+    let setup_bytes = head;
     let payload_offset = setup_bytes.len() as u64;
     fs::write(&setup_path, &setup_bytes).context(WriteFileSnafu { path: &setup_path })?;
     let mut setup = OpenOptions::new()

@@ -223,6 +223,12 @@ impl TryFrom<&nyanpasu_installer_format::InstallManifest> for Manifest {
                     len: e.len,
                     sha256: e.sha256,
                 })
+                // Last, after the payload's files: the setup writes it from its own head.
+                .chain(m.uninstaller.map(|u| FileSpec {
+                    path: nyanpasu_installer_format::uninstaller::PATH.into(),
+                    len: u.len,
+                    sha256: u.sha256,
+                }))
                 .collect(),
             plugins: PluginOptions {
                 vc_runtime: m.vc_runtime.zip(m.vc_redist),
