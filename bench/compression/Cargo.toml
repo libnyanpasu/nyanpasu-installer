@@ -1,0 +1,25 @@
+# Recompresses a real setup's payload with other codecs and settings; see
+# docs/benchmark/compression.md. A standalone workspace like bench/gui-selection.
+[package]
+name = 'payload-codecs'
+version = '0.0.0'
+edition = '2024'
+publish = false
+
+[dependencies]
+nyanpasu-installer-format = { path = '../../crates/nyanpasu-installer-format' }
+zstd = { version = '0.13', features = ['zstdmt'] }
+xz2 = { version = '0.1', features = ['static'] }
+
+[workspace]
+
+# The installer and bundler build zstd with this profile, so its speeds are theirs.
+[profile.release]
+opt-level = 'z'
+lto = 'fat'
+codegen-units = 1
+panic = 'abort'
+
+[profile.release-o3]
+inherits = 'release'
+opt-level = 3
