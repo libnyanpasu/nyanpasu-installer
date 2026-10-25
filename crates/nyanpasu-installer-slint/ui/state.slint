@@ -40,6 +40,8 @@ export global ViewState {
     in-out property <string> install-dir;
     // install-dir to show, breakable after each separator.
     in property <string> install-dir-shown;
+    // A quick install waits for the user to confirm the location.
+    in-out property <bool> confirming-location;
     in-out property <bool> desktop-shortcut: true;
     // Maintenance
     in property <string> installed-version;

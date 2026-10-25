@@ -353,3 +353,9 @@ msgstr "Downloading {}  {}"
 
 msgid "Downloaded {} ({})"
 msgstr "Downloaded {} ({})"
+
+msgid "Confirm the install location"
+msgstr "Confirm the install location"
+
+msgid "Change location"
+msgstr "Change location"

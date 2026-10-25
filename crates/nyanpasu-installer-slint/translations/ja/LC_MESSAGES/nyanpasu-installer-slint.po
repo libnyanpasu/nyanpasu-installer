@@ -353,3 +353,9 @@ msgstr "{} をダウンロード中  {}"
 
 msgid "Downloaded {} ({})"
 msgstr "{} のダウンロードが完了（{}）"
+
+msgid "Confirm the install location"
+msgstr "インストール先の確認"
+
+msgid "Change location"
+msgstr "インストール先を変更"

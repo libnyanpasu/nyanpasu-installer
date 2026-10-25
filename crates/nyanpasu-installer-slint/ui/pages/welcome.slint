@@ -85,6 +85,6 @@ export component WelcomeFooter inherits Footer {
         text: ViewState.primary-text;
         enabled: ViewState.can-primary;
         primary: true;
-        clicked => { ViewCallbacks.install(); }
+        clicked => { ViewState.confirming-location = true; }
     }
 }

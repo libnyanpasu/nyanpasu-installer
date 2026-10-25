@@ -12,6 +12,7 @@ import { ViewState, ViewCallbacks } from "../state.slint";
 import { ContentLayer } from "../widgets/content-layer.slint";
 import { PageHeader } from "../widgets/page-header.slint";
 import { Prompt } from "../widgets/prompt.slint";
+import { LocationDialog } from "../widgets/location-dialog.slint";
 
 export component InstallerWindow inherits Window {
     title: @tr("{} Setup", ViewState.product);
@@ -104,6 +105,20 @@ export component InstallerWindow inherits Window {
             color: Brand.danger; font-size: 12px;
         }
         TouchArea { clicked => { ViewState.interaction-error = ""; } }
+    }
+    if ViewState.page == Page.welcome && ViewState.confirming-location: LocationDialog {
+        location: ViewState.install-dir-shown;
+        primary-text: ViewState.primary-text;
+        can-change: ViewState.can-customize && !ViewState.location-locked;
+        confirm => {
+            ViewState.confirming-location = false;
+            ViewCallbacks.install();
+        }
+        change => {
+            ViewState.confirming-location = false;
+            ViewCallbacks.customize();
+        }
+        cancel => { ViewState.confirming-location = false; }
     }
     if ViewState.prompt-visible: Prompt {
         foreground: Palette.foreground;

@@ -353,3 +353,9 @@ msgstr "正在下載 {}  已下載 {}"
 
 msgid "Downloaded {} ({})"
 msgstr "已完成下載 {}（{}）"
+
+msgid "Confirm the install location"
+msgstr "確認安裝位置"
+
+msgid "Change location"
+msgstr "變更位置"

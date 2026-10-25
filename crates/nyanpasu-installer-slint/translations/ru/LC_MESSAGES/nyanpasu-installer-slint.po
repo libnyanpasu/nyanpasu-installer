@@ -353,3 +353,9 @@ msgstr "Загрузка {}  {}"
 
 msgid "Downloaded {} ({})"
 msgstr "Загружен {} ({})"
+
+msgid "Confirm the install location"
+msgstr "Подтвердите папку установки"
+
+msgid "Change location"
+msgstr "Изменить папку"

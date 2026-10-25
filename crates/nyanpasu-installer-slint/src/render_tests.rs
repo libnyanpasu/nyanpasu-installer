@@ -510,6 +510,14 @@ fn cases() -> Vec<(String, Snapshot)> {
 
         cases.push((name.into(), s));
     }
+    // The quick install's location dialog over the welcome page.
+    let welcome = cases
+        .iter()
+        .find(|(name, _)| name == "welcome")
+        .unwrap()
+        .1
+        .clone();
+    cases.push(("welcome-confirm".into(), welcome));
     cases
 }
 fn save(
@@ -576,6 +584,8 @@ fn snapshots_render_in_every_locale_and_scheme() {
                         w.global::<Palette>().set_color_scheme(scheme);
                         w.global::<crate::ui::ViewState>()
                             .set_show_log(name.ends_with("-log"));
+                        w.global::<crate::ui::ViewState>()
+                            .set_confirming_location(name.ends_with("-confirm"));
                         w.global::<crate::ui::ViewState>()
                             .set_monospace_font(crate::font::monospace_font().into());
                         // No DWM composes the logo here.
