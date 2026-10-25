@@ -114,6 +114,103 @@ pub(crate) fn wheel_lines() -> i32 {
     3
 }
 
+/// Windows' UAC shield (SIID_SHIELD) as `size` square pixels, picked from the
+/// icon's own sizes rather than scaled from another.
+#[cfg(windows)]
+pub(crate) fn shield_icon(size: u32) -> Option<slint::Image> {
+    use windows::{
+        Win32::{
+            Graphics::Gdi::{
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+                GetDIBits, HBITMAP, ReleaseDC,
+            },
+            UI::{
+                Shell::{
+                    SHDefExtractIconW, SHGSI_ICONLOCATION, SHGetStockIconInfo, SHSTOCKICONINFO,
+                    SIID_SHIELD,
+                },
+                WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO},
+            },
+        },
+        core::PCWSTR,
+    };
+    let mut stock = SHSTOCKICONINFO {
+        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { SHGetStockIconInfo(SIID_SHIELD, SHGSI_ICONLOCATION, &mut stock) }.ok()?;
+    let mut icon = HICON::default();
+    unsafe {
+        SHDefExtractIconW(
+            PCWSTR(stock.szPath.as_ptr()),
+            stock.iIcon,
+            0,
+            Some(&mut icon),
+            None,
+            size,
+        )
+    }
+    .ok()
+    .ok()?;
+    let mut info = ICONINFO::default();
+    let read = unsafe { GetIconInfo(icon, &mut info) };
+    let bits = |bitmap: HBITMAP| -> Option<Vec<u8>> {
+        let mut header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size as i32,
+                // Top-down rows.
+                biHeight: -(size as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; (size * size * 4) as usize];
+        let screen = unsafe { GetDC(None) };
+        let lines = unsafe {
+            GetDIBits(
+                screen,
+                bitmap,
+                0,
+                size,
+                Some(pixels.as_mut_ptr().cast()),
+                &mut header,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe { ReleaseDC(None, screen) };
+        (lines == size as i32).then_some(pixels)
+    };
+    let pixels = read.ok().and_then(|()| bits(info.hbmColor));
+    unsafe {
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+        let _ = DestroyIcon(icon);
+    }
+    let mut pixels = pixels?;
+    // A shield without alpha would come out invisible; Windows' has it.
+    if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+        return None;
+    }
+    // GDI's BGRA, straight alpha, to Slint's RGBA.
+    pixels
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|p| p.swap(0, 2));
+    let buffer =
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&pixels, size, size);
+    Some(slint::Image::from_rgba8(buffer))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn shield_icon(_: u32) -> Option<slint::Image> {
+    None
+}
+
 /// What Windows draws behind the window's transparent base. The window shows
 /// through wherever Windows draws nothing, so the base turns solid without one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -266,4 +363,17 @@ pub(crate) fn set_acrylic(window: &slint::Window, on: bool, dark: bool) -> bool 
             unsafe { set(HWND(handle.hwnd.get() as _), &mut data) }.as_bool()
         })
         .unwrap_or(false)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn windows_gives_its_shield_at_each_scale() {
+        for size in [16, 24, 32] {
+            let icon = super::shield_icon(size).expect("SIID_SHIELD");
+            assert_eq!((icon.size().width, icon.size().height), (size, size));
+            let pixels = icon.to_rgba8().expect("pixels");
+            assert!(pixels.as_slice().iter().any(|p| p.a > 0));
+        }
+    }
 }

@@ -100,9 +100,9 @@ pub fn run(
     }
     // Centres the window once the event loop starts, before winit creates it.
     let opening = Rc::new(Cell::new(None::<Box<dyn FnOnce(&ActiveEventLoop)>>));
-    // Redraws the finished page's logo for a monitor with another scale; set
-    // once the window exists.
-    let rescaled = Rc::new(RefCell::new(None::<Box<dyn Fn()>>));
+    // What redraws for a monitor with another scale; filled once the window
+    // exists.
+    let rescaled = Rc::new(RefCell::new(Vec::<Box<dyn Fn()>>::new()));
     let backdrop = platform::backdrop();
     let mica = backdrop == platform::Backdrop::Mica;
     platform::select_backend(
@@ -118,9 +118,13 @@ pub fn run(
         {
             let rescaled = rescaled.clone();
             move || {
-                if let Some(rescale) = rescaled.borrow().as_ref() {
-                    rescale();
-                }
+                let rescaled = rescaled.clone();
+                // Once Slint has taken the new scale.
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    for rescale in rescaled.borrow().iter() {
+                        rescale();
+                    }
+                });
             }
         },
     )
@@ -148,6 +152,7 @@ pub fn run(
             state.set_wheel_lines(platform::wheel_lines());
             state.set_backdrop(mica);
             compose_logo(w, &rescaled);
+            show_shield(w, &rescaled);
         }
         View::Update(w) => w.global::<ui::ViewState>().set_backdrop(mica),
     }
@@ -252,7 +257,7 @@ pub fn run(
 /// Lets DWM compose the finished page's logo where the page keeps it, and has
 /// the page draw it still if composing fails.
 #[cfg(windows)]
-fn compose_logo(w: &ui::InstallerWindow, rescaled: &RefCell<Option<Box<dyn Fn()>>>) {
+fn compose_logo(w: &ui::InstallerWindow, rescaled: &RefCell<Vec<Box<dyn Fn()>>>) {
     fn draw_still(w: &ui::InstallerWindow, logo: &logo::ComposedLogo) {
         let _ = logo.place(w.window(), None);
         w.global::<ui::ViewState>().set_logo_still(true);
@@ -277,22 +282,48 @@ fn compose_logo(w: &ui::InstallerWindow, rescaled: &RefCell<Option<Box<dyn Fn()>
     w.global::<ui::ViewCallbacks>()
         .on_logo_clicked(move || clicked.shake());
     let weak = w.as_weak();
-    *rescaled.borrow_mut() = Some(Box::new(move || {
-        let (weak, logo) = (weak.clone(), logo.clone());
-        // Once Slint has taken the new scale.
-        slint::Timer::single_shot(Duration::ZERO, move || {
-            if let Some(w) = weak.upgrade()
-                && logo.rescale(w.window()).is_err()
-            {
-                draw_still(&w, &logo);
-            }
-        });
+    rescaled.borrow_mut().push(Box::new(move || {
+        if let Some(w) = weak.upgrade()
+            && logo.rescale(w.window()).is_err()
+        {
+            draw_still(&w, &logo);
+        }
     }));
 }
 
 #[cfg(not(windows))]
-fn compose_logo(w: &ui::InstallerWindow, _: &RefCell<Option<Box<dyn Fn()>>>) {
+fn compose_logo(w: &ui::InstallerWindow, _: &RefCell<Vec<Box<dyn Fn()>>>) {
     w.global::<ui::ViewState>().set_logo_still(true);
+}
+
+/// Gives the UAC shields Windows' icon at the window's scale once one is on
+/// screen, and again for a new scale. Without it they keep their outline.
+fn show_shield(w: &ui::InstallerWindow, rescaled: &RefCell<Vec<Box<dyn Fn()>>>) {
+    // The size loaded, in physical pixels; 0 until a shield is shown.
+    let loaded = Rc::new(Cell::new(0));
+    let load = {
+        let weak = w.as_weak();
+        let loaded = loaded.clone();
+        Rc::new(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let size = (16.0 * w.window().scale_factor()).round() as u32;
+            if loaded.replace(size) != size
+                && let Some(icon) = platform::shield_icon(size)
+            {
+                w.global::<ui::ViewState>().set_shield(icon);
+            }
+        })
+    };
+    let shown = load.clone();
+    w.global::<ui::ViewCallbacks>()
+        .on_shield_shown(move || shown());
+    rescaled.borrow_mut().push(Box::new(move || {
+        if loaded.get() != 0 {
+            load();
+        }
+    }));
 }
 
 /// Draws acrylic unless the PC saves power; the base stays solid until the

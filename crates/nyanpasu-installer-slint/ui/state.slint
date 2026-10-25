@@ -74,6 +74,8 @@ export global ViewState {
     // Lines a wheel notch scrolls, from the system setting; negative for a
     // screen at a time.
     in property <int> wheel-lines: 3;
+    // Windows' UAC shield at the window's scale; empty until a Shield asks.
+    in property <image> shield;
     // Set by the host when Windows draws Mica behind the window; the base
     // then lets it show through and the content layer tints it.
     in property <bool> backdrop;
@@ -110,4 +112,6 @@ export global ViewCallbacks {
     // gone) and whether the scheme is dark, for the host to compose it there.
     callback logo-placed(length, length, length, bool);
     callback logo-clicked();
+    // A UAC shield is on screen and wants the system icon at the current scale.
+    callback shield-shown();
 }

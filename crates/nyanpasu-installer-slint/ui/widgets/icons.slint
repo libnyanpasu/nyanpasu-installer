@@ -1,13 +1,28 @@
-// The UAC shield marks choices that will ask for administrator rights.
-export component Shield inherits Path {
+import { ViewCallbacks, ViewState } from "../state.slint";
+
+// The UAC shield marks choices that will ask for administrator rights:
+// Windows' own (SIID_SHIELD) at the window's scale, as on its elevating
+// buttons, or an outline where the host has none to give.
+export component Shield inherits Rectangle {
     in property <brush> accent-background;
-    width: 14px;
+    width: 16px;
     height: 16px;
-    viewbox-width: 14;
-    viewbox-height: 16;
-    commands: "M 7 0 L 14 2.6 L 14 7.6 C 14 11.6 11 14.6 7 16 C 3 14.6 0 11.6 0 7.6 L 0 2.6 Z";
-    fill: root.accent-background;
     accessible-role: image;
+    init => { ViewCallbacks.shield-shown(); }
+    if ViewState.shield.width > 0: Image {
+        width: root.width;
+        height: root.height;
+        source: ViewState.shield;
+    }
+    if ViewState.shield.width == 0: Path {
+        x: 1px;
+        width: 14px;
+        height: 16px;
+        viewbox-width: 14;
+        viewbox-height: 16;
+        commands: "M 7 0 L 14 2.6 L 14 7.6 C 14 11.6 11 14.6 7 16 C 3 14.6 0 11.6 0 7.6 L 0 2.6 Z";
+        fill: root.accent-background;
+    }
 }
 
 export component Badge inherits Rectangle {
