@@ -497,3 +497,14 @@ was 2.86 s with an endless sway, 1.73 s with a PNG in place of the SVG, 1.20 s w
 only a plain rectangle animating, and 0.12 s for the static uninstall page. With
 the sway settling after two periods: 1.41 s over 12 s and 1.48 s over 24 s, so
 nothing redraws once it rests.
+
+The composed logo that replaced this animation (see the design) was checked in a
+vGPU Windows Sandbox (3840x2160, 200%) with a test-product setup, clicking through
+a quick install and capturing the window from the screen: the blurred entrance,
+the sway, four clicks shaking and settling, the logo leaving with the details and
+entering again when they close, Tab showing the focus visual and Space shaking,
+and the dark colours when the setup starts in dark mode. One capture of 136 was
+blank white in the first run; 234 captures over three more click-and-settle rounds
+had none. Not checked: a live switch between light and dark (the broadcast setting
+change did not reach the window in the Sandbox), moving to a monitor with another
+scale, and Windows 10 before 1803.

@@ -3,6 +3,8 @@
 mod dialog;
 mod font;
 mod language;
+#[cfg(windows)]
+mod logo;
 mod platform;
 #[cfg(windows)]
 mod power;
@@ -24,7 +26,7 @@ use render::{View, render};
 use slint::ComponentHandle;
 use snafu::{ResultExt, Snafu};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{
         Arc,
@@ -98,16 +100,30 @@ pub fn run(
     }
     // Centres the window once the event loop starts, before winit creates it.
     let opening = Rc::new(Cell::new(None::<Box<dyn FnOnce(&ActiveEventLoop)>>));
+    // Redraws the finished page's logo for a monitor with another scale; set
+    // once the window exists.
+    let rescaled = Rc::new(RefCell::new(None::<Box<dyn Fn()>>));
     let backdrop = platform::backdrop();
     let mica = backdrop == platform::Backdrop::Mica;
-    platform::select_backend(mica, {
-        let opening = opening.clone();
-        move |event_loop| {
-            if let Some(centre) = opening.take() {
-                centre(event_loop);
+    platform::select_backend(
+        mica,
+        {
+            let opening = opening.clone();
+            move |event_loop| {
+                if let Some(centre) = opening.take() {
+                    centre(event_loop);
+                }
             }
-        }
-    })
+        },
+        {
+            let rescaled = rescaled.clone();
+            move || {
+                if let Some(rescale) = rescaled.borrow().as_ref() {
+                    rescale();
+                }
+            }
+        },
+    )
     .context(BackendSnafu)?;
     let initial = client.snapshot();
     let view = if mode == nyanpasu_installer_core::cli::UiMode::Passive {
@@ -130,6 +146,7 @@ pub fn run(
             let state = w.global::<ui::ViewState>();
             state.set_monospace_font(font::monospace_font().into());
             state.set_backdrop(mica);
+            compose_logo(w, &rescaled);
         }
         View::Update(w) => w.global::<ui::ViewState>().set_backdrop(mica),
     }
@@ -229,6 +246,52 @@ pub fn run(
         .expect("frontend command thread panicked");
     result.context(EventLoopSnafu)?;
     Ok(exit.load(Ordering::Acquire))
+}
+
+/// Lets DWM compose the finished page's logo where the page keeps it, and has
+/// the page draw it still if composing fails.
+#[cfg(windows)]
+fn compose_logo(w: &ui::InstallerWindow, rescaled: &RefCell<Option<Box<dyn Fn()>>>) {
+    fn draw_still(w: &ui::InstallerWindow, logo: &logo::ComposedLogo) {
+        let _ = logo.place(w.window(), None);
+        w.global::<ui::ViewState>().set_logo_still(true);
+    }
+    let logo = Rc::new(logo::ComposedLogo::default());
+    let weak = w.as_weak();
+    let placed = logo.clone();
+    w.global::<ui::ViewCallbacks>()
+        .on_logo_placed(move |x, y, size, dark| {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            if w.global::<ui::ViewState>().get_logo_still() {
+                return;
+            }
+            let slot = (size > 0.0).then_some(logo::Slot { x, y, size, dark });
+            if placed.place(w.window(), slot).is_err() {
+                draw_still(&w, &placed);
+            }
+        });
+    let clicked = logo.clone();
+    w.global::<ui::ViewCallbacks>()
+        .on_logo_clicked(move || clicked.shake());
+    let weak = w.as_weak();
+    *rescaled.borrow_mut() = Some(Box::new(move || {
+        let (weak, logo) = (weak.clone(), logo.clone());
+        // Once Slint has taken the new scale.
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(w) = weak.upgrade()
+                && logo.rescale(w.window()).is_err()
+            {
+                draw_still(&w, &logo);
+            }
+        });
+    }));
+}
+
+#[cfg(not(windows))]
+fn compose_logo(w: &ui::InstallerWindow, _: &RefCell<Option<Box<dyn Fn()>>>) {
+    w.global::<ui::ViewState>().set_logo_still(true);
 }
 
 /// Draws acrylic unless the PC saves power; the base stays solid until the

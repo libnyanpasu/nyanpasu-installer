@@ -31,6 +31,11 @@ zip = { version = '2', default-features = false, features = ['deflate'] }
 zstd = '0.13'
 
 windows = '0.62'
+windows-core = '0.62'
+windows-collections = '0.3'
+windows-numerics = '0.3'
+# The version Slint draws SVG images with.
+resvg = { version = '=0.48.1', default-features = false }
 slint = { version = '=1.18.1', default-features = false, features = ['std', 'compat-1-2', 'renderer-software', 'raw-window-handle-06'] }
 i-slint-backend-winit = { version = '=1.18.1', default-features = false, features = ['renderer-software'] }
 slint-build = { version = '=1.18.1', default-features = false, features = ['compat-1-18'] }

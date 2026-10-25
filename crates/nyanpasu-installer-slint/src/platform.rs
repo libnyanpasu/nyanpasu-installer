@@ -2,17 +2,20 @@
 //! crash reporter, and the Mica or acrylic backdrop.
 
 use i_slint_backend_winit::{
-    Backend, CustomApplicationHandler, EventResult, winit::event_loop::ActiveEventLoop,
+    Backend, CustomApplicationHandler, EventResult,
+    winit::{self, event::WindowEvent, event_loop::ActiveEventLoop, window::WindowId},
 };
 use slint::{LogicalSize, PhysicalPosition, PlatformError};
 
 /// Makes the software-rendered winit backend the process's Slint platform.
 /// `on_resumed` runs when the event loop starts, before winit creates the
-/// shown windows. With `mica`, windows ask Windows to draw Mica behind them.
-/// Call once, on the main thread, before creating the window.
+/// shown windows; `on_rescaled` runs when a window's scale factor changes,
+/// before Slint sees the change. With `mica`, windows ask Windows to draw Mica
+/// behind them. Call once, on the main thread, before creating the window.
 pub(crate) fn select_backend(
     mica: bool,
     on_resumed: impl FnMut(&ActiveEventLoop) + 'static,
+    on_rescaled: impl FnMut() + 'static,
 ) -> Result<(), PlatformError> {
     let backend = Backend::builder()
         .with_renderer_name("software")
@@ -27,17 +30,37 @@ pub(crate) fn select_backend(
             let _ = mica;
             attributes
         })
-        .with_custom_application_handler(Box::new(OnResumed(on_resumed)))
+        .with_custom_application_handler(Box::new(Handler {
+            on_resumed,
+            on_rescaled,
+        }))
         .build()?;
     slint::platform::set_platform(Box::new(backend))
         .map_err(|error| PlatformError::from(error.to_string()))
 }
 
-struct OnResumed<F>(F);
+struct Handler<R, S> {
+    on_resumed: R,
+    on_rescaled: S,
+}
 
-impl<F: FnMut(&ActiveEventLoop)> CustomApplicationHandler for OnResumed<F> {
+impl<R: FnMut(&ActiveEventLoop), S: FnMut()> CustomApplicationHandler for Handler<R, S> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) -> EventResult {
-        (self.0)(event_loop);
+        (self.on_resumed)(event_loop);
+        EventResult::Propagate
+    }
+
+    fn window_event(
+        &mut self,
+        _: &ActiveEventLoop,
+        _: WindowId,
+        _: Option<&winit::window::Window>,
+        _: Option<&slint::Window>,
+        event: &WindowEvent,
+    ) -> EventResult {
+        if let WindowEvent::ScaleFactorChanged { .. } = event {
+            (self.on_rescaled)();
+        }
         EventResult::Propagate
     }
 }

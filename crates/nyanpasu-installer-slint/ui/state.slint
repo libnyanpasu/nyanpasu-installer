@@ -59,6 +59,9 @@ export global ViewState {
     // Result
     in-out property <bool> launch-after: true;
     in property <string> error-text;
+    // Set by the host when it cannot compose the animated logo: the page then
+    // draws it still.
+    in property <bool> logo-still;
     // Uninstall
     in-out property <bool> delete-data;
     in property <string> license-text;
@@ -96,4 +99,8 @@ export global ViewCallbacks {
     callback desktop-changed(bool);
     callback launch-changed(bool);
     callback remove-changed(bool);
+    // Where the finished page keeps the logo (x, y, size; size 0 once it is
+    // gone) and whether the scheme is dark, for the host to compose it there.
+    callback logo-placed(length, length, length, bool);
+    callback logo-clicked();
 }

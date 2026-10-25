@@ -2717,11 +2717,15 @@ dependencies = [
  "nyanpasu-installer-core",
  "png",
  "raw-window-handle",
+ "resvg",
  "slint",
  "slint-build",
  "snafu",
  "strum 0.27.2",
  "windows",
+ "windows-collections",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

@@ -25,6 +25,14 @@ export component InstallerWindow inherits Window {
     min-height: 480px;
     background: ViewState.window-background;
     default-font-size: 14px;
+    // The finished page's logo goes away with its slot, which can't say so
+    // itself (widgets/animated-logo.slint).
+    out property <bool> logo-shown: ViewState.page == Page.finished && !ViewState.show-log && !ViewState.uninstalling;
+    changed logo-shown => {
+        if !self.logo-shown {
+            ViewCallbacks.logo-placed(0px, 0px, 0px, false);
+        }
+    }
 
     VerticalLayout {
         HorizontalLayout {
