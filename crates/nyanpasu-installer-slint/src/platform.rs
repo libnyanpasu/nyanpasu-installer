@@ -19,9 +19,6 @@ pub(crate) fn select_backend(
 ) -> Result<(), PlatformError> {
     let backend = Backend::builder()
         .with_renderer_name("software")
-        // Every animated frame is the whole window on the CPU; past 60 a second
-        // a fast display mostly costs a core (vendor/slint, patch 0003).
-        .with_max_frame_rate(60)
         .with_window_attributes_hook(move |attributes| {
             #[cfg(windows)]
             if mica {

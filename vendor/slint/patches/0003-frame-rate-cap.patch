@@ -1,52 +1,16 @@
 diff --git a/i-slint-backend-winit-1.18.1/frame_throttle.rs b/i-slint-backend-winit-1.18.1/frame_throttle.rs
-index 9c3dc61..5813563 100644
+index 9c3dc61..b7dbeaf 100644
 --- a/i-slint-backend-winit-1.18.1/frame_throttle.rs
 +++ b/i-slint-backend-winit-1.18.1/frame_throttle.rs
-@@ -14,6 +14,7 @@ pub fn create_frame_throttle(
-     window_adapter: Weak<WinitWindowAdapter>,
-     _winit_window: &winit::window::Window,
-     _is_wayland: bool,
-+    max_frame_rate: Option<u32>,
- ) -> Box<dyn FrameThrottle> {
-     if _is_wayland {
-         WinitBasedFrameThrottle::create()
-@@ -24,7 +25,7 @@ pub fn create_frame_throttle(
-         {
-             return throttle;
-         }
--        TimerBasedFrameThrottle::create(window_adapter)
-+        TimerBasedFrameThrottle::create(window_adapter, max_frame_rate)
-     }
- }
- 
-@@ -35,11 +36,15 @@ pub trait FrameThrottle {
- struct TimerBasedFrameThrottle {
-     window_adapter: Weak<WinitWindowAdapter>,
-     timer: Rc<Timer>,
-+    max_frame_rate: Option<u32>,
- }
- 
- impl TimerBasedFrameThrottle {
--    fn create(window_adapter: Weak<WinitWindowAdapter>) -> Box<dyn FrameThrottle> {
--        Box::new(Self { window_adapter, timer: Rc::new(Timer::default()) })
-+    fn create(
-+        window_adapter: Weak<WinitWindowAdapter>,
-+        max_frame_rate: Option<u32>,
-+    ) -> Box<dyn FrameThrottle> {
-+        Box::new(Self { window_adapter, timer: Rc::new(Timer::default()), max_frame_rate })
-     }
- }
- 
-@@ -52,10 +57,18 @@ impl FrameThrottle for TimerBasedFrameThrottle {
+@@ -52,10 +52,17 @@ impl FrameThrottle for TimerBasedFrameThrottle {
              .current_monitor()
              .and_then(|monitor| monitor.refresh_rate_millihertz())
              .unwrap_or(60000) as u64;
-+        // `BackendBuilder::with_max_frame_rate`, or else `SLINT_MAX_FPS`, caps animations below
-+        // the display's refresh rate, trading smoothness on fast displays for CPU time.
-+        let refresh_interval_millihertz = self
-+            .max_frame_rate
-+            .map(u64::from)
-+            .or_else(|| std::env::var("SLINT_MAX_FPS").ok().and_then(|fps| fps.parse().ok()))
++        // `SLINT_MAX_FPS` caps animations below the display's refresh rate, trading smoothness
++        // on fast displays for CPU time.
++        let refresh_interval_millihertz = std::env::var("SLINT_MAX_FPS")
++            .ok()
++            .and_then(|fps| fps.parse::<u64>().ok())
 +            .filter(|fps| *fps > 0)
 +            .map_or(refresh_interval_millihertz, |fps| refresh_interval_millihertz.min(fps * 1000));
          let window_adapter = self.window_adapter.clone();
@@ -57,84 +21,3 @@ index 9c3dc61..5813563 100644
          self.timer.start(TimerMode::Repeated, interval, move || {
              redraw_now(&window_adapter);
  
-diff --git a/i-slint-backend-winit-1.18.1/lib.rs b/i-slint-backend-winit-1.18.1/lib.rs
-index 1450e6a..eb34939 100644
---- a/i-slint-backend-winit-1.18.1/lib.rs
-+++ b/i-slint-backend-winit-1.18.1/lib.rs
-@@ -296,6 +296,7 @@ pub struct BackendBuilder {
-     #[cfg(target_family = "wasm")]
-     spawn_event_loop: bool,
-     custom_application_handler: Option<Box<dyn CustomApplicationHandler>>,
-+    max_frame_rate: Option<u32>,
- }
- 
- impl BackendBuilder {
-@@ -377,6 +378,14 @@ impl BackendBuilder {
-         self
-     }
- 
-+    /// Caps animations at `fps` frames a second where the display refreshes faster, trading
-+    /// smoothness for CPU time. Without it, the `SLINT_MAX_FPS` environment variable sets the cap.
-+    #[must_use]
-+    pub fn with_max_frame_rate(mut self, fps: u32) -> Self {
-+        self.max_frame_rate = Some(fps).filter(|fps| *fps > 0);
-+        self
-+    }
-+
-     /// Builds the backend with the parameters configured previously. Set the resulting backend
-     /// with `slint::platform::set_platform()`:
-     ///
-@@ -404,12 +413,14 @@ impl BackendBuilder {
- 
-         // Initialize the winit event loop and propagate errors if for example `DISPLAY` or `WAYLAND_DISPLAY` isn't set.
- 
--        let shared_data = Rc::new(SharedBackendData::new(
-+        let mut shared_data = SharedBackendData::new(
-             event_loop_builder,
-             self.renderer_name,
-             self.requested_graphics_api.clone(),
-             self.allow_fallback,
--        )?);
-+        )?;
-+        shared_data.max_frame_rate = self.max_frame_rate;
-+        let shared_data = Rc::new(shared_data);
- 
-         Ok(Backend {
-             event_loop_state: Default::default(),
-@@ -460,6 +471,8 @@ pub(crate) struct SharedBackendData {
-     /// event loop or is from a stale event.
-     event_loop_generation: Arc<AtomicUsize>,
-     is_wayland: bool,
-+    /// See [`BackendBuilder::with_max_frame_rate`].
-+    max_frame_rate: Option<u32>,
-     /// Desktop settings read from the XDG portal (cursor blink, appearance query).
-     #[cfg(xdg_desktop_settings)]
-     desktop_settings: xdg_desktop_settings::DesktopSettings,
-@@ -567,6 +580,7 @@ impl SharedBackendData {
-             event_loop_proxy,
-             event_loop_generation: Default::default(),
-             is_wayland,
-+            max_frame_rate: None,
-             #[cfg(xdg_desktop_settings)]
-             desktop_settings: xdg_desktop_settings::DesktopSettings::new(),
-             #[cfg(target_os = "ios")]
-@@ -779,6 +793,7 @@ impl Backend {
-             #[cfg(target_family = "wasm")]
-             spawn_event_loop: false,
-             custom_application_handler: None,
-+            max_frame_rate: None,
-         }
-     }
- }
-diff --git a/i-slint-backend-winit-1.18.1/winitwindowadapter.rs b/i-slint-backend-winit-1.18.1/winitwindowadapter.rs
-index 95745d5..09e04ef 100644
---- a/i-slint-backend-winit-1.18.1/winitwindowadapter.rs
-+++ b/i-slint-backend-winit-1.18.1/winitwindowadapter.rs
-@@ -764,6 +764,7 @@ impl WinitWindowAdapter {
-             self.self_weak.clone(),
-             &winit_window,
-             self.shared_backend_data.is_wayland,
-+            self.shared_backend_data.max_frame_rate,
-         );
- 
-         *self.winit_window_or_none.borrow_mut() = WinitWindowOrNone::HasWindow {
