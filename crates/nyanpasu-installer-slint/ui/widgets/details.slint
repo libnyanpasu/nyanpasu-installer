@@ -47,7 +47,8 @@ component SubtleButton inherits Rectangle {
 }
 
 // Read-only text on a card, which WinUI lays over the content layer. It keeps
-// the newest line in view unless the user has scrolled up.
+// the newest line in view unless the user has scrolled up. Text rather than a
+// read-only TextInput, which lays out all of it on every frame of a scroll.
 export component LogView inherits Rectangle {
     in property <string> text;
     in property <string> font-family;
@@ -64,23 +65,20 @@ export component LogView inherits Rectangle {
         width: parent.width - 24px;
         height: parent.height - 16px;
         content-width: self.visible-width;
-        content-height: max(self.visible-height, input.preferred-height);
+        content-height: max(self.visible-height, body.preferred-height);
         changed content-height => {
             if self.content-y <= root.previous-bottom + 2px {
                 self.content-y = min(0px, self.visible-height - self.content-height);
             }
             root.previous-bottom = min(0px, self.visible-height - self.content-height);
         }
-        input := TextInput {
+        body := Text {
+            width: scroll.visible-width;
             text: root.text;
-            read-only: true;
-            single-line: false;
             wrap: word-wrap;
             font-size: 12px;
             font-family: root.font-family;
             color: Palette.foreground;
-            selection-background-color: Palette.selection-background;
-            selection-foreground-color: Palette.selection-foreground;
         }
     }
 }

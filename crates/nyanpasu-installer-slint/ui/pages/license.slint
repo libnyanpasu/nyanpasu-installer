@@ -1,15 +1,35 @@
 import { ViewCallbacks, ViewState } from "../state.slint";
-import { Button, TextEdit } from "std-widgets.slint";
+import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { Fluent } from "../theme.slint";
 import { Footer } from "../widgets/footer.slint";
 
 export component LicensePage inherits Rectangle {
     VerticalLayout {
         padding: 16px;
-        TextEdit {
-            text: ViewState.license-text;
-            read-only: true;
-            font-size: 12px;
-            font-family: ViewState.monospace-font;
+        // Text on a card like the details' log, not a TextEdit: the editor lays
+        // out the whole license on every frame, so the wheel's smooth scroll ran
+        // at half the refresh rate in uneven steps.
+        Rectangle {
+            background: Fluent.card;
+            border-width: 1px;
+            border-color: Fluent.stroke;
+            border-radius: 4px;
+            scroll := ScrollView {
+                x: 12px;
+                y: 8px;
+                width: parent.width - 24px;
+                height: parent.height - 16px;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, body.preferred-height);
+                body := Text {
+                    width: scroll.visible-width;
+                    text: ViewState.license-text;
+                    wrap: word-wrap;
+                    font-size: 12px;
+                    font-family: ViewState.monospace-font;
+                    color: Palette.foreground;
+                }
+            }
         }
     }
 }
