@@ -178,7 +178,7 @@ pub trait Plugin {
 
 ### 5.2 载荷与文件事务
 
-- 载荷 = zstd 压缩的单一流：头部为 `InstallManifest`（postcard 编码，含产品元数据、文件列表、每个文件的长度与 SHA-256），其后为文件内容。zstd 选用高等级加长窗口；与当前 NSIS solid LZMA 的体积差在实施第一步实测，若差距超过 10% 再评估 xz。
+- 载荷 = zstd 压缩的单一流：头部为 `InstallManifest`（postcard 编码，含产品元数据、文件列表、每个文件的长度与 SHA-256），其后为文件内容。zstd 级别 19、64 MiB 窗口、固定 4 线程编码：窗口仍覆盖相邻的相似内核，体积比 128 MiB 窗口只大 0.7%，解压内存减半（约 66 MiB），打包从 132 s 降到 83 s；xz 加 x86 过滤器还能再小约 9%，但要换解码器，未采用（benchmark `compression.md`）。
 - 安装 / 更新采用逐文件事务：
   1. 解压并校验每个文件到安装目录内的 `.nyanpasu-staging\`（与目标同卷，保证 rename 原子）；
   2. 把将被覆盖或删除的旧文件移入 `.nyanpasu-backup\`；

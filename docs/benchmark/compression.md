@@ -63,7 +63,7 @@ target/release/payload-codecs run raw.bin OUT_DIR [CODEC...]
 
 ## 建议
 
-- 平衡点：zstd-19，w26，4 线程。体积 +0.7 MB，打包从 132 s 降到 83 s，安装时解压内存从 130 MiB 降到 66 MiB，安装器不变（解压端的 `window_log_max(27)` 仍兼容）。
+- 平衡点：zstd-19，w26，4 线程，已采用（解压端同步改为 `window_log_max(26)`）。体积 +0.7 MB，打包从 132 s 降到 83 s，安装时解压内存从 130 MiB 降到 66 MiB，安装器不变（解压端的 `window_log_max(27)` 仍兼容）。
 - 若体积优先：xz-9e 加 x86 过滤器能再小约 9.4 MB，但要换解码器并改格式。
 - 比换算法收益更大的两点：
   - VC++ 运行库已改为默认按需下载，只有显式要求时才内嵌（通常与固定版 WebView2 的离线变体一起），默认安装包省 18.8 MB；

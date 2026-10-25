@@ -11,6 +11,12 @@ use crate::{Entry, InstallManifest, manifest};
 /// Bounds allocation for untrusted manifest headers.
 pub const MAX_HEADER_LEN: usize = 16 * 1024 * 1024;
 const BUFFER_LEN: usize = 64 * 1024;
+/// 64 MiB: the window still spans each pair of similar cores (61 MB apart in
+/// rc.2), and the decoder allocates one window (docs/benchmark/compression.md).
+const WINDOW_LOG: u32 = 26;
+/// Fixed rather than the machine's cores, so a payload is the same bytes on
+/// every machine; it splits into only a few jobs anyway.
+const WORKERS: u32 = 4;
 
 /// Byte progress includes auxiliary files and uses zero-based entry indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +91,8 @@ where
     }
     // A checksum also detects damage to framing and the manifest, not just files.
     let mut encoder = zstd::stream::write::Encoder::new(output, 19).context(CreateStreamSnafu)?;
-    encoder.window_log(27).context(CreateStreamSnafu)?;
+    encoder.window_log(WINDOW_LOG).context(CreateStreamSnafu)?;
+    encoder.multithread(WORKERS).context(CreateStreamSnafu)?;
     encoder.include_checksum(true).context(CreateStreamSnafu)?;
     encoder
         .write_all(&(header.len() as u32).to_le_bytes())
@@ -160,7 +167,9 @@ impl<R: Read> PayloadReader<R> {
             .context(CreateStreamSnafu)?
             .single_frame();
         // Match the writer's long window while bounding hostile zstd allocations.
-        decoder.window_log_max(27).context(CreateStreamSnafu)?;
+        decoder
+            .window_log_max(WINDOW_LOG)
+            .context(CreateStreamSnafu)?;
         let mut len = [0; 4];
         decoder.read_exact(&mut len).context(ReadHeaderSnafu)?;
         let len = u32::from_le_bytes(len) as usize;
