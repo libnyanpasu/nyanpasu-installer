@@ -428,6 +428,8 @@ impl Engine {
             return Err(recover(Error::Files { source }, tx, journal, cx));
         }
         commit(tx, Phase::AfterUninstall, cx);
+        // The lock file would keep the folder, and data the app keeps in it.
+        cx.fs.unlock_install();
         self.phase(Phase::AfterUninstall, plan, cx)
     }
 

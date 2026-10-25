@@ -235,6 +235,23 @@ fn partial_cleanup_with_a_locked_backup_keeps_the_commit_marker() {
 }
 
 #[test]
+fn unlocking_releases_the_folder_for_removal() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("install");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("data.bin"), b"user data").unwrap();
+    let mut fs = WindowsFs::default();
+    fs.lock_install(&root).unwrap();
+    // As RemoveAppData does, with another port.
+    assert!(WindowsFs::default().remove_tree(&root).is_err());
+    fs.unlock_install();
+    WindowsFs::default().remove_tree(&root).unwrap();
+    assert!(!root.exists());
+    // The lease is gone, so dropping the port touches nothing.
+    drop(fs);
+}
+
+#[test]
 fn terminated_processes_have_released_their_files_on_return() {
     use nyanpasu_installer_core::{plugins::Processes, windows::WindowsProcesses};
     let temp = tempfile::tempdir().unwrap();

@@ -20,10 +20,7 @@ pub struct WindowsFs {
 }
 impl Drop for WindowsFs {
     fn drop(&mut self) {
-        if let Some((root, file)) = self.lease.take() {
-            drop(file);
-            let _ = fs::remove_dir(root);
-        }
+        self.unlock_install();
     }
 }
 fn missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
@@ -96,6 +93,14 @@ impl Fs for WindowsFs {
             .open(path)?; // FILE_FLAG_DELETE_ON_CLOSE
         self.lease = Some((root, file));
         Ok(())
+    }
+
+    fn unlock_install(&mut self) {
+        // The lock deletes itself on close; the folder goes too if that left it empty.
+        if let Some((root, file)) = self.lease.take() {
+            drop(file);
+            let _ = fs::remove_dir(root);
+        }
     }
 
     fn children(&mut self, path: &Path) -> io::Result<Vec<PathBuf>> {

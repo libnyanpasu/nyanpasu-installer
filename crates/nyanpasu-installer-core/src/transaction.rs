@@ -35,6 +35,9 @@ pub const LOCK_NAME: &str = ".nyanpasu-installer.lock";
 pub trait Fs: Send {
     /// Hold exclusive installation ownership until this port is dropped or locks another root.
     fn lock_install(&mut self, root: &Path) -> io::Result<()>;
+    /// Give up that ownership, as dropping the port would, once an uninstall has
+    /// removed its files: data the app keeps in the folder can then go too.
+    fn unlock_install(&mut self);
     /// Immediate children, missing directory is an empty list.
     fn children(&mut self, path: &Path) -> io::Result<Vec<PathBuf>>;
     /// Atomically create a unique directory under root; never reuse a stale directory.

@@ -71,6 +71,7 @@ impl Fs for MemoryFs {
     fn lock_install(&mut self, _: &Path) -> io::Result<()> {
         Ok(())
     }
+    fn unlock_install(&mut self) {}
     fn children(&mut self, root: &Path) -> io::Result<Vec<PathBuf>> {
         let prefix = format!("{}/", path_key(root));
         Ok(self
@@ -2004,6 +2005,7 @@ mod sessions {
         fn lock_install(&mut self, _: &Path) -> io::Result<()> {
             Ok(())
         }
+        fn unlock_install(&mut self) {}
         fn children(&mut self, p: &Path) -> io::Result<Vec<PathBuf>> {
             self.0.lock().unwrap().children(p)
         }
