@@ -519,6 +519,7 @@ fn wire(view: &View, commands: &Commands) {
     });
     #[cfg(windows)]
     {
+        use i_slint_backend_winit::WinitWindowAccessor;
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let weak = w.as_weak();
         let log_commands = commands.clone();
@@ -538,14 +539,17 @@ fn wire(view: &View, commands: &Commands) {
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            let handle = w.window().window_handle();
-            let Ok(handle) = handle.window_handle() else {
+            // From winit: Slint's own window handle needs the backend's
+            // raw-window-handle feature, which this build leaves out.
+            let owner = w.window().with_winit_window(|window| {
+                match window.window_handle().map(|handle| handle.as_raw()) {
+                    Ok(RawWindowHandle::Win32(handle)) => Some(handle.hwnd.get()),
+                    _ => None,
+                }
+            });
+            let Some(Some(owner)) = owner else {
                 return;
             };
-            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                return;
-            };
-            let owner = handle.hwnd.get();
             let _ = commands.0.send(Box::new(move |client| {
                 if let Some(path) = dialog::pick_folder(owner).map_err(|e| e.to_string())? {
                     client.set_install_dir(path).map_err(|e| e.to_string())?;
