@@ -3,13 +3,43 @@ import { ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 // The installer's license page: a long read-only text under a page header, on Mica.
 // `mode` picks how the text is held: 0 TextEdit (as the installer), 1 Text in a
 // ScrollView, 2 a ListView of paragraphs, 3 read-only TextInput in a ScrollView (as the
-// installer's log view).
+// installer's log view); 4 a ListView of lines wrapped by the host, 5 the same and 6 Text in a
+// ScrollView, both scrolled as Scintilla (Notepad++) does: each wheel notch moves three lines at
+// once, without animation.
+
+// Takes the wheel over `list` as Scintilla does: notches accumulate and each whole one moves
+// `lines-per-notch` lines at once. Slint reports a notch as 60 px.
+component WheelSteps inherits TouchArea {
+    in property <length> line-height;
+    in property <int> lines-per-notch: 3;
+    in-out property <length> viewport-y;
+    in property <length> viewport-height;
+    in property <length> visible-height;
+    property <length> pending;
+    scroll-event(event) => {
+        self.pending += event.delta-y;
+        if abs(self.pending) >= 60px {
+            let notches = self.pending > 0 ? floor(self.pending / 60px) : -floor(-self.pending / 60px);
+            self.pending -= notches * 60px;
+            self.viewport-y = max(min(0px, self.visible-height - self.viewport-height), min(0px, self.viewport-y + notches * self.lines-per-notch * self.line-height));
+        }
+        accept
+    }
+}
+
 export component ScrollWindow inherits Window {
     in property <bool> mica;
     in property <int> mode;
     in property <string> text;
     in property <[string]> paragraphs;
     in property <string> font-family;
+    in property <[string]> lines;
+    // The columns of the monospace font that fit, for the host to wrap `lines` at.
+    out property <int> columns: max(1, floor((root.width - 32px - 16px) / (probe.preferred-width / 10)));
+    out property <length> line-height: probe.preferred-height;
+    callback wrap(int);
+    changed columns => { root.wrap(root.columns); }
+    init => { root.wrap(root.columns); }
     title: "poc-render scroll";
     preferred-width: 640px;
     preferred-height: 480px;
@@ -50,6 +80,44 @@ export component ScrollWindow inherits Window {
                 color: Palette.foreground;
             }
         }
+        if root.mode == 4 || root.mode == 5: Rectangle {
+            list := ListView {
+                for line in root.lines: Text {
+                    height: root.line-height;
+                    text: line;
+                    font-size: 12px;
+                    font-family: root.font-family;
+                    color: Palette.foreground;
+                }
+            }
+            if root.mode == 5: WheelSteps {
+                width: list.visible-width;
+                line-height: root.line-height;
+                viewport-y <=> list.content-y;
+                viewport-height: list.content-height;
+                visible-height: list.visible-height;
+            }
+        }
+        if root.mode == 6: Rectangle {
+            stepped := ScrollView {
+                content-height: stepped-body.preferred-height;
+                stepped-body := Text {
+                    width: parent.width;
+                    text: root.text;
+                    wrap: word-wrap;
+                    font-size: 12px;
+                    font-family: root.font-family;
+                    color: Palette.foreground;
+                }
+            }
+            WheelSteps {
+                width: stepped.visible-width;
+                line-height: root.line-height;
+                viewport-y <=> stepped.content-y;
+                viewport-height: stepped.content-height;
+                visible-height: stepped.visible-height;
+            }
+        }
         if root.mode == 2: ListView {
             for paragraph in root.paragraphs: Text {
                 text: paragraph;
@@ -59,5 +127,11 @@ export component ScrollWindow inherits Window {
                 color: Palette.foreground;
             }
         }
+    }
+    probe := Text {
+        visible: false;
+        text: "MMMMMMMMMM";
+        font-size: 12px;
+        font-family: root.font-family;
     }
 }

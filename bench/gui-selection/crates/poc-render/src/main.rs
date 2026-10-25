@@ -7,7 +7,9 @@
 //! `skia-opengl` or `skia-software` in the `skia` build), `--static` stops the
 //! logo, `--no-mica` draws the solid base instead of Mica. `--scroll FILE` shows the
 //! installer's license page with FILE instead and scrolls it with the mouse wheel
-//! (`--mode`: 0 TextEdit, 1 Text in a ScrollView, 2 ListView of paragraphs, 3 TextInput in a ScrollView).
+//! (`--mode`: 0 TextEdit, 1 Text in a ScrollView, 2 ListView of paragraphs, 3 TextInput in a ScrollView,
+//! 4 ListView of wrapped lines, 5 the same and 6 Text in a ScrollView, both stepping three lines a
+//! wheel notch as Scintilla does). `--manual` leaves the wheel to the user and the window open.
 
 use i_slint_backend_winit::{
     Backend,
@@ -143,7 +145,14 @@ fn scroll(file: &str, args: &[String], mica: bool) -> Result<(), slint::Platform
 
 ").map(Into::into).collect();
     window.set_paragraphs(std::rc::Rc::new(slint::VecModel::from(paragraphs)).into());
+    let source = text.clone();
+    let lines = std::rc::Rc::new(slint::VecModel::<slint::SharedString>::default());
+    window.set_lines(lines.clone().into());
+    window.on_wrap(move |columns| lines.set_vec(wrap(&source, columns.max(1) as usize)));
     window.set_text(text.into());
+    if args.iter().any(|a| a == "--manual") {
+        return window.run();
+    }
     let weak = window.as_weak();
     let started = Instant::now();
     let timer = slint::Timer::default();
@@ -170,4 +179,23 @@ fn scroll(file: &str, args: &[String], mica: bool) -> Result<(), slint::Platform
         }
     });
     window.run()
+}
+
+/// `text`'s lines broken at spaces to fit `columns` characters, or within a word longer than that.
+fn wrap(text: &str, columns: usize) -> Vec<slint::SharedString> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut rest = line.trim_end();
+        loop {
+            if rest.chars().count() <= columns {
+                out.push(rest.into());
+                break;
+            }
+            let limit = rest.char_indices().nth(columns).map_or(rest.len(), |(i, _)| i);
+            let cut = rest[..limit].rfind(' ').filter(|&i| i > 0).unwrap_or(limit);
+            out.push(rest[..cut].into());
+            rest = rest[cut..].trim_start();
+        }
+    }
+    out
 }

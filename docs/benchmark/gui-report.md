@@ -396,3 +396,16 @@ Slint 的元素没有模糊，软件渲染器也不能旋转。但安装器只�
 softbuffer 用 GDI 的 `BitBlt` 把画面写进窗口，不与 DWM 的合成同步；这台主机上没有观察到由此产生的撕裂，其他显卡和刷新率没有测。
 
 许可证页和详情日志都已改为卡片上的 `Text`（安装器提交 78bf353）。代价是文字不能再选中，日志仍可用详情区的“复制”按钮复制。上游有过同类问题 [slint#9601](https://github.com/slint-ui/slint/issues/9601)：parley 把大段文本整段交给 harfrust 排版，已在 1.14 修复；1.18 的 `TextInput` 仍然每帧排版整段文本。
+
+改成 `Text` 后，平滑滚动本身仍是主要开销：软件渲染器每帧重画全部可见文字，约 5 ms 一帧，而 Slint 每格滚轮要播放 180 ms 的动画。Notepad++ 用的 Scintilla 不做滚轮动画：滚动量累计满一格（120）就立即移动 `SPI_GETWHEELSCROLLLINES` 行（`win32/ScintillaWin.cxx` 的 `WM_MOUSEWHEEL` 分支），只绘制可见行并缓存行排版（`EditView::PaintText`、`LineLayoutCache`），移动后整窗重绘（`ScrollText` 里的 `ScrollWindow` 已被注释掉）。`poc-render --scroll` 增加三种写法（模式 4：宿主按等宽列数折行后放进只实例化可见项的 `ListView`；模式 5：同 4，但滚轮按 Scintilla 方式每格跳 3 行；模式 6：`Text` 放在 `ScrollView` 里，按同样方式跳行），同样每 100 ms 滚一格：
+
+| 写法 | 帧率 | 主线程 CPU |
+| --- | ---: | ---: |
+| `Text`，平滑滚动 | 121–158 | 81% |
+| `Text`，平滑滚动，`SLINT_MAX_FPS=60` | 61 | 34% |
+| 折行 `ListView`，平滑滚动 | 153–158 | 88% |
+| 折行 `ListView`，平滑滚动，`SLINT_MAX_FPS=60` | 61 | 33% |
+| 折行 `ListView`，每格跳 3 行 | 20 | 5.5% |
+| `Text`，每格跳 3 行 | 20 | 5.9% |
+
+只绘制可见行没有可测的收益，每帧成本相同；收益全部来自每格只画一帧。安装器因此保留 `Text`，只把滚轮改成按格跳行（安装器提交 584e340）。
