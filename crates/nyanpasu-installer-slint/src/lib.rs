@@ -145,6 +145,7 @@ pub fn run(
         View::Installer(w) => {
             let state = w.global::<ui::ViewState>();
             state.set_monospace_font(font::monospace_font().into());
+            state.set_wheel_lines(platform::wheel_lines());
             state.set_backdrop(mica);
             compose_logo(w, &rescaled);
         }

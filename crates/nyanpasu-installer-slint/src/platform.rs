@@ -86,6 +86,34 @@ pub(crate) fn centre(window: &slint::Window, size: LogicalSize, event_loop: &Act
     ));
 }
 
+/// Lines a wheel notch scrolls (Mouse settings), or -1 for a screen at a time.
+#[cfg(windows)]
+pub(crate) fn wheel_lines() -> i32 {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut lines = 3u32;
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some(std::ptr::from_mut(&mut lines).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    match (read, lines) {
+        (Err(_), _) => 3,
+        // WHEEL_PAGESCROLL
+        (Ok(()), u32::MAX) => -1,
+        (Ok(()), lines) => i32::try_from(lines).unwrap_or(3),
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn wheel_lines() -> i32 {
+    3
+}
+
 /// What Windows draws behind the window's transparent base. The window shows
 /// through wherever Windows draws nothing, so the base turns solid without one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

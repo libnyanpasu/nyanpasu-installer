@@ -1,6 +1,6 @@
 import { Palette, ScrollView } from "std-widgets.slint";
 import { Fluent } from "../theme.slint";
-import { ViewCallbacks } from "../state.slint";
+import { ViewCallbacks, ViewState } from "../state.slint";
 import { SectionTitle } from "text.slint";
 
 // WinUI's subtle button: no fill until hovered, an outlined icon and a label.
@@ -46,12 +46,39 @@ component SubtleButton inherits Rectangle {
     }
 }
 
-// Read-only text on a card, which WinUI lays over the content layer. It keeps
-// the newest line in view unless the user has scrolled up. Text rather than a
-// read-only TextInput, which lays out all of it on every frame of a scroll.
+// Takes the wheel over a scroll view as Notepad++ (Scintilla) does: notches
+// add up, and each whole one moves the text by the system's wheel lines at
+// once, without the animation Flickable plays. A frame per notch instead of a
+// frame per refresh for 180 ms, and every frame redraws all the visible text.
+component WheelSteps inherits TouchArea {
+    in property <length> line-height;
+    in-out property <length> content-y;
+    in property <length> content-height;
+    in property <length> visible-height;
+    // Slint reports a wheel notch as 60px.
+    property <length> pending;
+    scroll-event(event) => {
+        self.pending += event.delta-y;
+        if abs(self.pending) < 60px {
+            return accept;
+        }
+        let notches = self.pending > 0 ? floor(self.pending / 60px) : -floor(-self.pending / 60px);
+        self.pending -= notches * 60px;
+        // A negative count means a screen a notch, less a line.
+        let step = ViewState.wheel-lines < 0 ? self.visible-height - self.line-height : ViewState.wheel-lines * self.line-height;
+        self.content-y = max(min(0px, self.visible-height - self.content-height), min(0px, self.content-y + notches * step));
+        accept
+    }
+}
+
+// Read-only text on a card, which WinUI lays over the content layer. With
+// `follow-end` it keeps the newest line in view unless the user has scrolled
+// up. Text rather than a read-only TextInput, which lays out all of it on
+// every frame of a scroll.
 export component LogView inherits Rectangle {
     in property <string> text;
     in property <string> font-family;
+    in property <bool> follow-end: true;
     property <length> previous-bottom;
     background: Fluent.card;
     border-width: 1px;
@@ -67,7 +94,7 @@ export component LogView inherits Rectangle {
         content-width: self.visible-width;
         content-height: max(self.visible-height, body.preferred-height);
         changed content-height => {
-            if self.content-y <= root.previous-bottom + 2px {
+            if root.follow-end && self.content-y <= root.previous-bottom + 2px {
                 self.content-y = min(0px, self.visible-height - self.content-height);
             }
             root.previous-bottom = min(0px, self.visible-height - self.content-height);
@@ -80,6 +107,22 @@ export component LogView inherits Rectangle {
             font-family: root.font-family;
             color: Palette.foreground;
         }
+    }
+    WheelSteps {
+        x: scroll.x;
+        y: scroll.y;
+        width: scroll.visible-width;
+        height: scroll.visible-height;
+        line-height: line.preferred-height;
+        content-y <=> scroll.content-y;
+        content-height: scroll.content-height;
+        visible-height: scroll.visible-height;
+    }
+    line := Text {
+        visible: false;
+        text: " ";
+        font-size: 12px;
+        font-family: root.font-family;
     }
 }
 
