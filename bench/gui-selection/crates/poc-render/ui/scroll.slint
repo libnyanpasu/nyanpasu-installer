@@ -1,0 +1,63 @@
+import { ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+
+// The installer's license page: a long read-only text under a page header, on Mica.
+// `mode` picks how the text is held: 0 TextEdit (as the installer), 1 Text in a
+// ScrollView, 2 a ListView of paragraphs, 3 read-only TextInput in a ScrollView (as the
+// installer's log view).
+export component ScrollWindow inherits Window {
+    in property <bool> mica;
+    in property <int> mode;
+    in property <string> text;
+    in property <[string]> paragraphs;
+    in property <string> font-family;
+    title: "poc-render scroll";
+    preferred-width: 640px;
+    preferred-height: 480px;
+    background: root.mica ? transparent : (Palette.color-scheme == ColorScheme.dark ? #202020 : #f3f3f3);
+    default-font-size: 14px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        Text { text: "License"; font-size: 20px; font-weight: 600; color: Palette.foreground; }
+        if root.mode == 0: TextEdit {
+            text: root.text;
+            read-only: true;
+            font-size: 12px;
+            font-family: root.font-family;
+        }
+        if root.mode == 1: ScrollView {
+            content-height: body.preferred-height;
+            body := Text {
+                width: parent.width;
+                text: root.text;
+                wrap: word-wrap;
+                font-size: 12px;
+                font-family: root.font-family;
+                color: Palette.foreground;
+            }
+        }
+        if root.mode == 3: ScrollView {
+            content-height: input.preferred-height;
+            input := TextInput {
+                width: parent.width;
+                text: root.text;
+                read-only: true;
+                single-line: false;
+                wrap: word-wrap;
+                font-size: 12px;
+                font-family: root.font-family;
+                color: Palette.foreground;
+            }
+        }
+        if root.mode == 2: ListView {
+            for paragraph in root.paragraphs: Text {
+                text: paragraph;
+                wrap: word-wrap;
+                font-size: 12px;
+                font-family: root.font-family;
+                color: Palette.foreground;
+            }
+        }
+    }
+}
