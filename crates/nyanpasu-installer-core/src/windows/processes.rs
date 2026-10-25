@@ -15,6 +15,8 @@ use windows::{
     },
     core::{PCWSTR, PWSTR},
 };
+/// How long terminated processes get to finish exiting.
+const TERMINATE_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Default)]
 pub struct WindowsProcesses;
 fn session(pid: u32) -> io::Result<u32> {
@@ -329,6 +331,7 @@ impl Processes for WindowsProcesses {
         win(unsafe { RmShutdown(restart.0, 0, None) })
     }
     fn terminate(&mut self, names: &[String], scope: Scope) -> io::Result<()> {
+        let mut ended = vec![];
         for (pid, name) in processes()? {
             if !permitted(pid, scope) || !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
                 continue;
@@ -336,7 +339,7 @@ impl Processes for WindowsProcesses {
             let handle = Handle(
                 unsafe {
                     OpenProcess(
-                        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
                         false,
                         pid,
                     )
@@ -350,6 +353,24 @@ impl Processes for WindowsProcesses {
                 && permitted(pid, scope)
             {
                 unsafe { TerminateProcess(handle.0, 1) }.map_err(io::Error::other)?;
+                ended.push((name, handle));
+            }
+        }
+        // TerminateProcess only starts the termination: until the process has
+        // exited it still holds its files, and removing them right after fails
+        // with a sharing violation (a core's cache in the app's data folder).
+        let start = Instant::now();
+        for (name, handle) in ended {
+            let remaining = TERMINATE_TIMEOUT
+                .saturating_sub(start.elapsed())
+                .as_millis() as u32;
+            if unsafe { WaitForSingleObject(handle.0, remaining) }
+                != windows::Win32::Foundation::WAIT_OBJECT_0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{name} did not exit after being terminated"),
+                ));
             }
         }
         Ok(())

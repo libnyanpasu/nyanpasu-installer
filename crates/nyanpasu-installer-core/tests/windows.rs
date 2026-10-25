@@ -233,3 +233,24 @@ fn partial_cleanup_with_a_locked_backup_keeps_the_commit_marker() {
     transaction::recover_stale(&mut fs, temp.path(), &mut events).unwrap();
     assert!(!work.exists());
 }
+
+#[test]
+fn terminated_processes_have_released_their_files_on_return() {
+    use nyanpasu_installer_core::{plugins::Processes, windows::WindowsProcesses};
+    let temp = tempfile::tempdir().unwrap();
+    let name = format!("nyanpasu-terminate-test-{}.exe", std::process::id());
+    let copy = temp.path().join(&name);
+    let system = std::env::var_os("SystemRoot").unwrap();
+    std::fs::copy(Path::new(&system).join("System32/PING.EXE"), &copy).unwrap();
+    let mut child = std::process::Command::new(&copy)
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    WindowsProcesses
+        .terminate(&[name], Scope::CurrentUser)
+        .unwrap();
+    // Exited, so its image is no longer mapped and can go at once.
+    assert!(child.try_wait().unwrap().is_some());
+    std::fs::remove_file(&copy).unwrap();
+}
