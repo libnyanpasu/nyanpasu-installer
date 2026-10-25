@@ -111,7 +111,9 @@ export component LogView inherits Rectangle {
     WheelSteps {
         x: scroll.x;
         y: scroll.y;
-        width: scroll.visible-width;
+        // Fluent's vertical scroll bar lies over the last 14px of the view;
+        // left uncovered so it can still be dragged.
+        width: scroll.visible-width - 14px;
         height: scroll.visible-height;
         line-height: line.preferred-height;
         content-y <=> scroll.content-y;
