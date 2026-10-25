@@ -50,3 +50,15 @@ lto = 'fat'
 codegen-units = 1
 panic = 'abort'
 strip = true
+
+# The software renderer blends each glyph pixel through small functions that
+# 'z' leaves as calls; at 3, dragging the license's scroll bar costs half the
+# CPU for 0.7 MB (docs/benchmark/gui-report.md, 11.13).
+[profile.release.package.i-slint-renderer-software]
+opt-level = 3
+
+[profile.release.package.i-slint-backend-winit]
+opt-level = 3
+
+[profile.release.package.i-slint-core]
+opt-level = 3

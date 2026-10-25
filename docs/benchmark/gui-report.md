@@ -419,3 +419,25 @@ softbuffer 用 GDI 的 `BitBlt` 把画面写进窗口，不与 DWM 的合成同�
 | 进度页转圈（模式 7） | 157 fps，2.3% | 61 fps，2.7% |
 
 转圈只重画 16 px 的局部（partial rendering），帧率再高也几乎不花 CPU；只有拖动滚动条时每帧都要重画整块文字。拖动测试同时发现跳行的滚轮区域盖住了 Fluent 叠放在视图最右侧 14 px 的竖向滚动条，使它无法拖动，已修复（安装器提交 c274357）。
+
+**与 Notepad++ 对照**：`npp_scroll.py` 用 Notepad++ 8.9.7 便携版（独立配置，默认样式改为 Cascadia Mono 9 pt，即 12 px）打开同一份 LICENSE，视图约 1216×800 像素，关掉行号，同样每 100 ms 发一格滚轮。拖动走 Windows 自己的模态滚动条循环，发消息驱动不了，改为每 4 ms 发一次 `SCI_SETFIRSTVISIBLELINE`（滑块拖动经 `SB_THUMBTRACK` 调到的同一个 `ScrollTo`）。Scintilla 没有帧率上限，每次滚动都让窗口失效、在消息队列空闲时重画；把间隔放到 16 ms 时 CPU 近似按比例下降，可见基本是一次滚动一帧。Notepad++ 默认的 `directWriteTechnology` 对应 `SC_TECHNOLOGY_DIRECTWRITE`：Scintilla 建 `ID2D1HwndRenderTarget`（`D2D1_RENDER_TARGET_TYPE_DEFAULT`，进程加载了 `d3d11.dll` 与 NVIDIA 用户态驱动），由 DirectWrite 光栅化并缓存字形、Direct2D 在 GPU 上合成；配置里 `writeTechnologyEngine="0"` 改用 GDI，全部在 CPU 上画。主线程 CPU（3 次平均）：
+
+| | 滚轮 | 拖动，每 16 ms | 拖动，每 4 ms | 每帧 |
+| --- | ---: | ---: | ---: | ---: |
+| Notepad++，Direct2D + DirectWrite | 1.4% | 9.6% | 24% | 1–1.5 ms |
+| Notepad++，GDI | 2.3% | 17%（1 次） | 51% | 2–2.8 ms |
+| 模式 6，不限帧率 | 5.0% | — | 76%（158 fps） | 4.8 ms |
+| 模式 6，限 60 帧 | 5.7% | 34.6%（61 fps） | — | 5.7 ms |
+
+**每帧花在哪**：带行号表编译的模式 6（`opt-level = 'z'`），用 xperf 以 4 kHz 采样持续拖动 7 s，主线程上 69% 在把字形逐像素混进缓冲区（`draw_texture_line` 的 `AlphaMap` 分支：`SoftBufferPixel::blend` 46%、`PremultipliedRgbaColor::premultiply` 15%、循环本身 5%），BitBlt 提交 6%，parley 遍历排版结果约 2%，swash 光栅化字形 2.3%（有 LRU 缓存）。`z` 档不内联这些每像素调用，连 `/ 255` 的除法、取余都是独立函数；字形包围框里覆盖率为 0 的像素也照样混合。所以在 Slint 里换 DirectWrite 光栅化字形省不下什么，开销在逐像素混合上。
+
+只把 `i-slint-renderer-software`、`i-slint-backend-winit`、`i-slint-core` 三个 crate 改为 `opt-level = 3`，再试一个跳过 0 覆盖率像素的源码补丁（各 3 次平均）：
+
+| 构建 | 滚轮 | 拖动，不限帧率 | 拖动，限 60 帧 | 每帧 | exe |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 全部 `z` | 5.3% | 75% | 32% | 4.7 ms | 8.71 MB |
+| 跳过 0 覆盖率 | 3.9% | 60% | ~22%（波动大） | 3.8 ms | 8.70 MB |
+| 三个 crate 用 3 | 2.7% | 41% | 17% | 2.6 ms | 9.43 MB |
+| 3 加跳过 0 覆盖率 | 2.7% | 36% | 17% | 2.3 ms | 9.43 MB |
+
+三个 crate 用 3 档后每帧与 Notepad++ 的 GDI 模式相当。安装器采用这一点（安装器 stub 9.23 → 10.00 MB），同时去掉 60 帧上限：不限帧率时拖动约 41%，且只在拖动期间。跳过 0 覆盖率在 3 档上只再省约 5 个百分点，留给上游，不再加补丁。
