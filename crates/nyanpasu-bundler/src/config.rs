@@ -162,7 +162,10 @@ pub fn load_tauri(path: &Path, overrides: &[PathBuf]) -> Result<TauriConfig, Err
 pub fn load_installer(path: &Path) -> Result<InstallerOptions, Error> {
     let text = fs::read_to_string(path).context(ReadSnafu { path })?;
     let mut value: toml::Value = toml::from_str(&text).context(ParseInstallerSnafu { path })?;
-    value.as_table_mut().map(|t| t.remove("vc-runtime"));
+    if let Some(table) = value.as_table_mut() {
+        table.remove("vc-runtime");
+        table.remove("signing");
+    }
     value.try_into().context(ParseInstallerSnafu { path })
 }
 
@@ -238,6 +241,29 @@ impl TauriConfig {
         }
         Ok(())
     }
+}
+
+/// `[signing]`: the installed files besides the app and the uninstaller that are
+/// our own builds. Only these, the app, the uninstaller and the setup are signed;
+/// everything else keeps the signature its vendor gave it, or none.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SigningOptions {
+    /// Installed `/`-separated paths or glob patterns, each matching some file.
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+/// Bundler-only; never stored in an uninstall record.
+pub fn load_signing(path: &Path) -> Result<SigningOptions, Error> {
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(default)]
+        signing: SigningOptions,
+    }
+    let text = fs::read_to_string(path).context(ReadSnafu { path })?;
+    let config: Config = toml::from_str(&text).context(ParseInstallerSnafu { path })?;
+    Ok(config.signing)
 }
 
 /// Bundler-only override; never stored in an uninstall record.

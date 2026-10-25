@@ -294,6 +294,7 @@ fn end_to_end_all_variants_and_signing_order() {
     "#,
         "signer",
     );
+    sign_sidecar(&args);
     let log = dir.path().join("sign log.txt");
     args.sign_command = Some(format!(
         "'{}' '{{file}}' '{}'",
@@ -839,6 +840,7 @@ fn signers_get_each_file_role_or_one_list_per_round() {
     "#,
         "per_file_signer",
     );
+    sign_sidecar(&args);
     let log = dir.path().join("per file.txt");
     args.sign_command = Some(format!(
         "'{}' '{{file}}' '{{role}}' '{}'",
@@ -900,4 +902,83 @@ fn signers_get_each_file_role_or_one_list_per_round() {
         ]
     );
     assert!(fs::read(&output.setup).unwrap().ends_with(b"FAKECERT"));
+}
+
+/// Lists the fixture's sidecar under `[signing]`, as an app lists what it builds.
+fn sign_sidecar(args: &PackArgs) {
+    let mut config = fs::read_to_string(&args.installer_config).unwrap();
+    config.push_str("[signing]\nfiles = ['helper.exe']\n");
+    write(&args.installer_config, config);
+}
+
+#[test]
+fn only_the_app_the_uninstaller_and_listed_files_are_signed() {
+    let (dir, mut args) = fixture();
+    let signer = compile(
+        dir.path(),
+        r#"
+        use std::{fs::OpenOptions, io::Write};
+        fn main() {
+            let args: Vec<_> = std::env::args().collect();
+            let path = std::path::Path::new(&args[1]);
+            writeln!(OpenOptions::new().create(true).append(true).open(&args[3]).unwrap(), "{} {}", args[2], path.file_name().unwrap().to_str().unwrap()).unwrap();
+            OpenOptions::new().append(true).open(path).unwrap().write_all(b"FAKECERT").unwrap();
+        }
+    "#,
+        "role_signer",
+    );
+    let log = dir.path().join("roles.txt");
+    args.sign_command = Some(format!(
+        "'{}' '{{file}}' '{{role}}' '{}'",
+        signer.display(),
+        log.display()
+    ));
+    // A vendor's DLL, signed already (a certificate table entry), and a tool we build.
+    let mut vendor = pe();
+    vendor[0x98 + 112 + 32..0x98 + 112 + 40].copy_from_slice(&[0, 6, 0, 0, 8, 0, 0, 0]);
+    write(dir.path().join("resources/wintun.dll"), &vendor);
+    write(dir.path().join("resources/tool.exe"), pe());
+    let base = fs::read_to_string(&args.installer_config).unwrap();
+    let with = |signing: &str| write(&args.installer_config, format!("{base}{signing}"));
+
+    // Without [signing]: the app, the uninstaller and the setup only.
+    let output = pack::pack(&args).unwrap();
+    assert_eq!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "app test-app.exe",
+            "uninstaller uninstall.exe",
+            "setup Installer Test_2.0.0-rc.2_x64-setup.exe"
+        ]
+    );
+    let (_, files) = unpack(&output.setup);
+    assert!(!files["helper.exe"].ends_with(b"FAKECERT"));
+    assert_eq!(files["resources/wintun.dll"], vendor);
+
+    // A listed file of ours is signed, by its role.
+    fs::remove_file(&log).unwrap();
+    with("[signing]\nfiles = ['resources/*.exe']\n");
+    let output = pack::pack(&args).unwrap();
+    assert_eq!(
+        fs::read_to_string(&log).unwrap().lines().next(),
+        Some("resource tool.exe")
+    );
+    let (_, files) = unpack(&output.setup);
+    assert!(files["resources/tool.exe"].ends_with(b"FAKECERT"));
+    assert_eq!(files["resources/wintun.dll"], vendor);
+
+    // Never over a vendor's signature, and never a pattern that names nothing.
+    with("[signing]\nfiles = ['resources/WINTUN.dll']\n");
+    assert!(matches!(
+        pack::pack(&args),
+        Err(pack::Error::ReplaceSignature { .. })
+    ));
+    with("[signing]\nfiles = ['missing.exe']\n");
+    assert!(matches!(
+        pack::pack(&args),
+        Err(pack::Error::SelectSigned { .. })
+    ));
 }

@@ -98,9 +98,10 @@ pub struct PackArgs {
     #[arg(long)]
     pub out: PathBuf,
     /// Executable-signing argument template, run without a shell: once per file
-    /// with {file} (and optionally {role}: app, sidecar, uninstaller or setup,
-    /// also in NYANPASU_SIGN_ROLE), or once per round with {list}, a file of
-    /// `role<TAB>path` lines. Rounds: the installed executables, then the setup.
+    /// with {file} (and optionally {role}: app, sidecar, resource, uninstaller or
+    /// setup, also in NYANPASU_SIGN_ROLE), or once per round with {list}, a file
+    /// of `role<TAB>path` lines. Rounds: what we build of the installed files (the
+    /// app, the uninstaller and installer.toml's [signing] files), then the setup.
     #[arg(long)]
     pub sign_command: Option<String>,
     /// Wrap the completed setup executable in a v1-compatible .nsis.zip.
@@ -150,6 +151,22 @@ pub enum Error {
     ReadLocator {
         source: nyanpasu_installer_format::placeholder::Error,
     },
+    #[snafu(display("invalid [signing] pattern {pattern:?}: {source}"))]
+    ParseSigningPattern {
+        pattern: String,
+        source: glob::PatternError,
+    },
+    #[snafu(display("[signing] pattern {pattern:?} matches no installed file"))]
+    SelectSigned { pattern: String },
+    #[snafu(display("cannot inspect {path:?} before signing it: {source}"))]
+    InspectSigned {
+        path: PathBuf,
+        source: object::Error,
+    },
+    #[snafu(display(
+        "{file} already carries a signature, a vendor's for a file we do not build; remove it from [signing] so it keeps that signature"
+    ))]
+    ReplaceSignature { file: String },
     #[snafu(display("cannot prepare the signed uninstaller as the setup's head: {source}"))]
     PrepareUninstaller {
         source: nyanpasu_installer_format::uninstaller::Error,
@@ -339,15 +356,19 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
     let mut main_bytes = fs::read(&main).context(ReadFileSnafu { path: &main })?;
     marker::patch_bundle_type(&mut main_bytes).context(PatchMainSnafu { path: &main })?;
     fs::write(&main, main_bytes).context(WriteFileSnafu { path: &main })?;
-    // The first round: everything installed. The uninstaller is then carried as
-    // the setup's head, which the installer writes back out as uninstall.exe, so
-    // the payload holds no second copy.
-    let mut round = vec![];
-    for base in config.bundle.external_bin.as_deref().unwrap_or_default() {
-        let file =
-            collect::external_binary(base, &args.target, config_dir).context(CollectInputsSnafu)?;
-        round.push((content.join(file.destination), Role::Sidecar));
-    }
+    // The first round: what we build of the installed files. The uninstaller is
+    // then carried as the setup's head, which the installer writes back out as
+    // uninstall.exe, so the payload holds no second copy.
+    let signing = config::load_signing(&args.installer_config).context(LoadConfigSnafu)?;
+    let mut round = signed_files(
+        &signing,
+        &files,
+        &config.main_exe(),
+        &content,
+        &config,
+        &args.target,
+        config_dir,
+    )?;
     round.push((main.clone(), Role::App));
     let uninstall = content.join(uninstaller::PATH);
     fs::write(&uninstall, &branded).context(WriteFileSnafu { path: &uninstall })?;
@@ -472,6 +493,69 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
         updater_zip,
         manifest,
     })
+}
+
+/// The installed files `[signing]` names, in installation order, besides the
+/// app, which is always signed. A file that already carries a signature is
+/// refused rather than signed over: it is a vendor's, such as wintun.dll's.
+fn signed_files(
+    signing: &config::SigningOptions,
+    files: &[SourceFile],
+    main_exe: &str,
+    content: &Path,
+    config: &config::TauriConfig,
+    target: &str,
+    config_dir: &Path,
+) -> Result<Vec<(PathBuf, Role)>, Error> {
+    let options = glob::MatchOptions {
+        case_sensitive: false,
+        require_literal_separator: true,
+        require_literal_leading_dot: false,
+    };
+    let patterns = signing
+        .files
+        .iter()
+        .map(|pattern| glob::Pattern::new(pattern).context(ParseSigningPatternSnafu { pattern }))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut sidecars = Vec::new();
+    for base in config.bundle.external_bin.as_deref().unwrap_or_default() {
+        let file =
+            collect::external_binary(base, target, config_dir).context(CollectInputsSnafu)?;
+        sidecars.push(file.destination);
+    }
+    let mut matched = vec![false; patterns.len()];
+    let mut round = Vec::new();
+    for file in files.iter().filter(|f| f.kind == EntryKind::InstalledFile) {
+        let mut listed = false;
+        for (pattern, matched) in patterns.iter().zip(&mut matched) {
+            if pattern.matches_with(&file.destination, options) {
+                *matched = true;
+                listed = true;
+            }
+        }
+        if !listed || file.destination.eq_ignore_ascii_case(main_exe) {
+            continue;
+        }
+        let path = content.join(&file.destination);
+        let bytes = fs::read(&path).context(ReadFileSnafu { path: &path })?;
+        if sign::is_signed(&bytes).context(InspectSignedSnafu { path: &path })? {
+            return Err(Error::ReplaceSignature {
+                file: file.destination.clone(),
+            });
+        }
+        let role = if sidecars.contains(&file.destination) {
+            Role::Sidecar
+        } else {
+            Role::Resource
+        };
+        round.push((path, role));
+    }
+    if let Some(index) = matched.iter().position(|m| !m) {
+        return Err(Error::SelectSigned {
+            pattern: signing.files[index].clone(),
+        });
+    }
+    Ok(round)
 }
 
 /// VC++ runtime source: downloaded unless the release pipeline embeds it.

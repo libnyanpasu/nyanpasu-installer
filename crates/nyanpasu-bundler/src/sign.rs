@@ -23,6 +23,8 @@ pub enum Role {
     App,
     /// A sidecar from `externalBin`.
     Sidecar,
+    /// Another installed file, from `resources`.
+    Resource,
     /// The bare stub installed as `uninstall.exe`, which also heads the setup.
     Uninstaller,
     /// The finished setup.
@@ -35,10 +37,29 @@ impl Role {
         match self {
             Self::App => "app",
             Self::Sidecar => "sidecar",
+            Self::Resource => "resource",
             Self::Uninstaller => "uninstaller",
             Self::Setup => "setup",
         }
     }
+}
+
+/// Whether a file already carries an Authenticode signature, which signing would
+/// replace: a vendor's, for files we do not build. Only PE images carry one.
+pub fn is_signed(bytes: &[u8]) -> object::Result<bool> {
+    use object::{
+        pe::IMAGE_DIRECTORY_ENTRY_SECURITY,
+        read::pe::{PeFile32, PeFile64},
+    };
+    Ok(match object::FileKind::parse(bytes) {
+        Ok(object::FileKind::Pe32) => PeFile32::parse(bytes)?
+            .data_directory(IMAGE_DIRECTORY_ENTRY_SECURITY)
+            .is_some(),
+        Ok(object::FileKind::Pe64) => PeFile64::parse(bytes)?
+            .data_directory(IMAGE_DIRECTORY_ENTRY_SECURITY)
+            .is_some(),
+        _ => false,
+    })
 }
 
 /// A parsed signing command. Substitution happens after tokenisation, so spaces

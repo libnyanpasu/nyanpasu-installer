@@ -322,8 +322,8 @@ nyanpasu-bundler pack
 
 - 读取 `productName`、`version`、`identifier`、`mainBinaryName`、`publisher`/manufacturer、`externalBin`（按 target triple 加后缀，与 tauri-bundler 规则相同）、`resources`、`licenseFile`、图标、`allowDowngrades`、`installMode`，覆盖文件按 JSON merge patch 合并（与 `tauri -c` 相同语义），因此 nightly / fixed-webview2 的覆盖文件继续可用。
 - 步骤：校验输入 → 回填主程序中的 `__TAURI_BUNDLE_TYPE_VAR_*` 标记为 `NSS`（保持插件按 `windows-*-nsis` 查键的能力，与 tauri-bundler 一致；回填到复制出的文件，不改 `target/` 原件）→ 对 sidecar 与主程序执行签名命令（如配置）→ 复制 stub、改写 PE 资源（图标、`VERSIONINFO` 的产品名与版本），签名后作为卸载器，并清掉它的证书表目录项作为 setup 的开头（证书留在原处成为普通数据，签 setup 时签名工具不会把它当作已有签名）→ 压缩载荷 → 追加载荷并回填占位区 → 签名 setup.exe → 可选生成 `.nsis.zip`。
-- 签名钩子 `--sign-command` 是不经 shell 的参数模板，分两轮调用：先是所有安装文件（sidecar、主程序、卸载器），再是 setup。签名器原地替换文件。两种写法：
-  - 逐文件：模板含 `{file}`，可选 `{role}`（`app`、`sidecar`、`uninstaller`、`setup`，同时放在环境变量 `NYANPASU_SIGN_ROLE`）。例：Azure Trusted Signing `'signtool.exe' sign /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib Azure.CodeSigning.Dlib.dll /dmdf metadata.json '{file}'`。
+- 签名钩子 `--sign-command` 是不经 shell 的参数模板，分两轮调用：先是我们编译的安装文件（主程序、卸载器，以及 `installer.toml` 的 `[signing] files` 列出的其他文件），再是 setup。下载来的内核和资源不在清单里就不签；清单里的文件若已带 Authenticode 签名（供应商的，如 wintun.dll），打包报错而不是签名覆盖。签名器原地替换文件。两种写法：
+  - 逐文件：模板含 `{file}`，可选 `{role}`（`app`、`sidecar`、`resource`、`uninstaller`、`setup`，同时放在环境变量 `NYANPASU_SIGN_ROLE`）。例：Azure Trusted Signing `'signtool.exe' sign /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib Azure.CodeSigning.Dlib.dll /dmdf metadata.json '{file}'`。
   - 每轮一次：模板含 `{list}`，展开为一个 UTF-8 清单文件，每行 `角色<TAB>绝对路径`。适合一次请求签多个文件的服务，例如 SignPath 的脚本把清单里的文件打包提交、等待完成后写回；也可以按角色选不同的签名策略。
   - 若以后要让签名成为 CI 中独立的一步（如 SignPath 的 GitHub Action 异步签名），再把 `pack` 拆成在两轮之间停下的阶段命令；当前两种钩子都能同步完成。
 - PE 资源改写用纯 Rust crate（候选 `editpe`，实施时先验证其能否在已有资源段上替换图标组与版本信息；不行则 stub 在编译期带通用资源，版本号只写进 manifest，并记录取舍）。
@@ -361,6 +361,11 @@ protocols = ['clash', 'clash-nyanpasu']
 # [vc-runtime]
 # minimum = '14.51.36231.0'
 # skip = true # 显式禁用（与 minimum 是独立选择）
+
+# 只签我们自己编译的文件。主程序、卸载器和 setup 总是签名；其余安装文件只有列在这里才签，
+# 其他的保留供应商原有的签名（如 wintun.dll）或保持未签名。内核与资源都是下载的，所以不配置。
+# [signing]
+# files = ['resources/our-tool.exe'] # 安装路径或 glob，每项必须匹配到文件
 ```
 
 插件本身编译在 stub 里；配置只决定开关与参数，写进 manifest 供运行时读取。`{ProgramData}` 等占位符在运行时按 Known Folder 解析。产品专有的路径与进程名全部来自配置，因此 E2E 可以用不同身份的测试产品在开发机上运行，而不会触及真实安装、服务或进程。
