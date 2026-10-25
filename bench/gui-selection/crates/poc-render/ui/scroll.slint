@@ -1,11 +1,11 @@
-import { ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+import { ListView, Palette, ProgressIndicator, ScrollView, Spinner, TextEdit } from "std-widgets.slint";
 
 // The installer's license page: a long read-only text under a page header, on Mica.
 // `mode` picks how the text is held: 0 TextEdit (as the installer), 1 Text in a
 // ScrollView, 2 a ListView of paragraphs, 3 read-only TextInput in a ScrollView (as the
 // installer's log view); 4 a ListView of lines wrapped by the host, 5 the same and 6 Text in a
 // ScrollView, both scrolled as Scintilla (Notepad++) does: each wheel notch moves three lines at
-// once, without animation.
+// once, without animation; 7 the installer's progress page with its spinner.
 
 // Takes the wheel over `list` as Scintilla does: notches accumulate and each whole one moves
 // `lines-per-notch` lines at once. Slint reports a notch as 60 px.
@@ -91,7 +91,7 @@ export component ScrollWindow inherits Window {
                 }
             }
             if root.mode == 5: WheelSteps {
-                width: list.visible-width;
+                width: list.visible-width - 14px;
                 line-height: root.line-height;
                 viewport-y <=> list.content-y;
                 viewport-height: list.content-height;
@@ -111,11 +111,24 @@ export component ScrollWindow inherits Window {
                 }
             }
             WheelSteps {
-                width: stepped.visible-width;
+                width: stepped.visible-width - 14px;
                 line-height: root.line-height;
                 viewport-y <=> stepped.content-y;
                 viewport-height: stepped.content-height;
                 visible-height: stepped.visible-height;
+            }
+        }
+        // The installer's progress page while a step runs: its spinner animates
+        // for as long as the step lasts.
+        if root.mode == 7: VerticalLayout {
+            alignment: start;
+            spacing: 12px;
+            ProgressIndicator { progress: 0.3; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Spinner { indeterminate: true; width: 16px; height: 16px; }
+                Text { text: "Visual C++ runtime: installing"; color: Palette.foreground; }
             }
         }
         if root.mode == 2: ListView {

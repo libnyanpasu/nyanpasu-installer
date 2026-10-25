@@ -9,7 +9,8 @@
 //! installer's license page with FILE instead and scrolls it with the mouse wheel
 //! (`--mode`: 0 TextEdit, 1 Text in a ScrollView, 2 ListView of paragraphs, 3 TextInput in a ScrollView,
 //! 4 ListView of wrapped lines, 5 the same and 6 Text in a ScrollView, both stepping three lines a
-//! wheel notch as Scintilla does). `--manual` leaves the wheel to the user and the window open.
+//! wheel notch as Scintilla does, 7 the progress page's spinner). `--drag` drags the scroll bar
+//! instead of turning the wheel; `--manual` leaves both to the user and the window open.
 
 use i_slint_backend_winit::{
     Backend,
@@ -153,10 +154,13 @@ fn scroll(file: &str, args: &[String], mica: bool) -> Result<(), slint::Platform
     if args.iter().any(|a| a == "--manual") {
         return window.run();
     }
+    let drag = args.iter().any(|a| a == "--drag");
     let weak = window.as_weak();
     let started = Instant::now();
+    let tick = std::cell::Cell::new(0u32);
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
+    let interval = Duration::from_millis(if drag { 4 } else { 100 });
+    timer.start(slint::TimerMode::Repeated, interval, move || {
         let Some(window) = weak.upgrade() else { return };
         let elapsed = started.elapsed();
         if elapsed < Duration::from_secs(1) {
@@ -172,6 +176,28 @@ fn scroll(file: &str, args: &[String], mica: bool) -> Result<(), slint::Platform
         });
         let Some(Some(hwnd)) = hwnd else { return };
         let scale = window.window().scale_factor();
+        if drag {
+            // Holds the scroll bar's thumb and moves it a pixel every tick, down and back.
+            const WM_LBUTTONDOWN: u32 = 0x0201;
+            const MK_LBUTTON: usize = 1;
+            let n = tick.get();
+            tick.set(n + 1);
+            let offset = (n % 600) as f32;
+            let y = 70.0 + if offset < 300.0 { offset } else { 600.0 - offset };
+            let point = (((y * scale) as isize) << 16) | (619.0 * scale) as isize;
+            unsafe {
+                if n == 0 {
+                    PostMessageW(hwnd, WM_MOUSEMOVE, 0, point);
+                    PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, point);
+                } else {
+                    PostMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, point);
+                }
+            }
+            return;
+        }
+        if window.get_mode() == 7 {
+            return;
+        }
         let (x, y) = ((320.0 * scale) as isize, (300.0 * scale) as isize);
         unsafe {
             PostMessageW(hwnd, WM_MOUSEMOVE, 0, (y << 16) | x);
