@@ -3,6 +3,7 @@
 Run from the repository root on Windows 11 with the workspace nightly toolchain:
 
 ```powershell
+python vendor/slint/vendor.py
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --config "build.rustc-wrapper=''" -- -D warnings
 cargo test --workspace --config "build.rustc-wrapper=''"

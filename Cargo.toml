@@ -44,6 +44,10 @@ png = '0.18'
 memmap2 = '0.9'
 arboard = { version = '3.6', default-features = false }
 
+# Slint with our patches, unpacked by `python vendor/slint/vendor.py` (vendor/slint/README.md).
+[patch.crates-io]
+i-slint-backend-winit = { path = 'vendor/slint/crates/i-slint-backend-winit-1.18.1' }
+
 [profile.release]
 opt-level = 'z'
 lto = 'fat'

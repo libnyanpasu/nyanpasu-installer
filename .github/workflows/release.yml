@@ -43,6 +43,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Unpack the patched Slint crates
+        run: python vendor/slint/vendor.py
       - name: Install workspace nightly and target
         env:
           TARGET: ${{ matrix.target }}
