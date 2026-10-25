@@ -4,6 +4,7 @@
 //!   payload-codecs extract SETUP RAW   the payload's uncompressed stream, as the bundler wrote it
 //!   payload-codecs list SETUP          the payload's entries and their sizes
 //!   payload-codecs verify SETUP        extract every entry as the installer does, checking hashes
+//!   payload-codecs uninstaller SETUP OUT   write the uninstaller the setup installs
 //!   payload-codecs run RAW OUT_DIR [CODEC...]   every codec below or those named, a row each
 //!   payload-codecs decode CODEC FILE   (internal) decompress FILE, report time and peak memory
 
@@ -144,6 +145,7 @@ fn main() -> io::Result<()> {
         Some("extract") => extract(Path::new(&args[2]), Path::new(&args[3])),
         Some("list") => list(Path::new(&args[2])),
         Some("verify") => verify(Path::new(&args[2])),
+        Some("uninstaller") => uninstaller(Path::new(&args[2]), Path::new(&args[3])),
         Some("run") => run(Path::new(&args[2]), Path::new(&args[3])),
         Some("decode") => decode(Codec::parse(&args[2]), Path::new(&args[3])),
         _ => {
@@ -193,6 +195,18 @@ fn verify(setup: &Path) -> io::Result<()> {
     }
     reader.finish().map_err(io::Error::other)?;
     println!("{count} entries verified in {:.2} s", start.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn uninstaller(setup: &Path, out: &Path) -> io::Result<()> {
+    use nyanpasu_installer_format::{PayloadReader, Placeholder, uninstaller};
+    let bytes = std::fs::read(setup)?;
+    let locator = Placeholder::read(&bytes).map_err(io::Error::other)?;
+    let reader = PayloadReader::new(locator.payload(&bytes).map_err(io::Error::other)?)
+        .map_err(io::Error::other)?;
+    let record = reader.manifest().uninstaller.ok_or_else(|| io::Error::other("no uninstaller"))?;
+    std::fs::write(out, uninstaller::rebuild(&bytes, &record).map_err(io::Error::other)?)?;
+    println!("{} bytes, certificate table {:?}", record.len, record.certificate_table);
     Ok(())
 }
 
