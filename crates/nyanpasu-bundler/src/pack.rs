@@ -20,7 +20,7 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 use crate::{
     collect::{self, SourceFile},
     config, marker, resources,
-    sign::{self, SignCommand},
+    sign::{self, Role, SignCommand},
 };
 
 /// Runtime variant selected by `--webview2`.
@@ -97,7 +97,10 @@ pub struct PackArgs {
     /// Artifact directory (download artifacts use its nsis-updater subdirectory).
     #[arg(long)]
     pub out: PathBuf,
-    /// Executable-signing argument template containing {file}; no shell is used.
+    /// Executable-signing argument template, run without a shell: once per file
+    /// with {file} (and optionally {role}: app, sidecar, uninstaller or setup,
+    /// also in NYANPASU_SIGN_ROLE), or once per round with {list}, a file of
+    /// `role<TAB>path` lines. Rounds: the installed executables, then the setup.
     #[arg(long)]
     pub sign_command: Option<String>,
     /// Wrap the completed setup executable in a v1-compatible .nsis.zip.
@@ -307,9 +310,9 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
         .map(SignCommand::parse)
         .transpose()
         .context(ParseSignerSnafu)?;
-    let sign = |file: &Path| -> Result<(), Error> {
+    let sign = |files: &[(PathBuf, Role)]| -> Result<(), Error> {
         if let Some(signer) = &signer {
-            signer.run(file).context(SignExecutableSnafu)?;
+            signer.run(files).context(SignExecutableSnafu)?;
         }
         Ok(())
     };
@@ -336,17 +339,20 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
     let mut main_bytes = fs::read(&main).context(ReadFileSnafu { path: &main })?;
     marker::patch_bundle_type(&mut main_bytes).context(PatchMainSnafu { path: &main })?;
     fs::write(&main, main_bytes).context(WriteFileSnafu { path: &main })?;
+    // The first round: everything installed. The uninstaller is then carried as
+    // the setup's head, which the installer writes back out as uninstall.exe, so
+    // the payload holds no second copy.
+    let mut round = vec![];
     for base in config.bundle.external_bin.as_deref().unwrap_or_default() {
         let file =
             collect::external_binary(base, &args.target, config_dir).context(CollectInputsSnafu)?;
-        sign(&content.join(file.destination))?;
+        round.push((content.join(file.destination), Role::Sidecar));
     }
-    sign(&main)?;
-    // Signed on its own, then carried as the setup's head: the installer writes
-    // it back out as uninstall.exe, so the payload holds no second copy.
+    round.push((main.clone(), Role::App));
     let uninstall = content.join(uninstaller::PATH);
     fs::write(&uninstall, &branded).context(WriteFileSnafu { path: &uninstall })?;
-    sign(&uninstall)?;
+    round.push((uninstall.clone(), Role::Uninstaller));
+    sign(&round)?;
     let signed = fs::read(&uninstall).context(ReadFileSnafu { path: &uninstall })?;
     let (head, uninstaller) = uninstaller::head(&signed).context(PrepareUninstallerSnafu)?;
     let mut entries = Vec::with_capacity(files.len());
@@ -439,7 +445,7 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
     Placeholder::patch_writer(&setup_bytes, &mut setup, payload_offset, payload_len)
         .context(ReadLocatorSnafu)?;
     drop(setup);
-    sign(&setup_path)?;
+    sign(&[(setup_path.clone(), Role::Setup)])?;
 
     let zip_name = format!("{}.nsis.zip", filename.strip_suffix(".exe").unwrap());
     let zip_path = staging.path().join(&zip_name);

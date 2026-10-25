@@ -15,7 +15,7 @@ use nyanpasu_bundler::{
     marker::patch_bundle_type,
     pack::{self, output_name},
     resources,
-    sign::SignCommand,
+    sign::{Role, SignCommand},
 };
 use nyanpasu_installer_format::{EntryKind, InstallMode, PayloadReader, Placeholder, WebView2Mode};
 use serde_json::json;
@@ -458,13 +458,23 @@ fn resource_mapping_and_installer_placeholders() {
 
 #[test]
 fn sign_template_and_pack_failure_do_not_publish_partial_setup() {
-    let command = SignCommand::parse("signer --file='{file}' '{file}'").unwrap();
+    let command = SignCommand::parse("signer --file='{file}' '{file}' --policy={role}").unwrap();
     assert_eq!(
-        command.expand(Path::new("a b & c.exe")).unwrap(),
-        ["signer", "--file=a b & c.exe", "a b & c.exe"]
+        command
+            .expand(Path::new("a b & c.exe"), Role::Setup)
+            .unwrap(),
+        [
+            "signer",
+            "--file=a b & c.exe",
+            "a b & c.exe",
+            "--policy=setup"
+        ]
     );
     assert!(SignCommand::parse("signer missing-placeholder").is_err());
     assert!(SignCommand::parse("signer '{file}").is_err());
+    assert!(SignCommand::parse("signer '{file}' '{list}'").is_err());
+    assert!(SignCommand::parse("signer '{list}' {role}").is_err());
+    assert!(SignCommand::parse("'{file}' sign").is_err());
     let (_dir, mut args) = fixture();
     args.sign_command = Some("nonexistent-nyanpasu-test-signer '{file}'".into());
     assert!(pack::pack(&args).is_err());
@@ -809,4 +819,85 @@ fn production_plugin_options_parse_and_round_trip() {
         serde_json::from_slice::<nyanpasu_installer_format::InstallerOptions>(&bytes).unwrap(),
         options
     );
+}
+
+#[test]
+fn signers_get_each_file_role_or_one_list_per_round() {
+    let (dir, mut args) = fixture();
+    // Per file: logs the {role} argument and NYANPASU_SIGN_ROLE, then "signs".
+    let per_file = compile(
+        dir.path(),
+        r#"
+        use std::{fs::OpenOptions, io::Write};
+        fn main() {
+            let args: Vec<_> = std::env::args().collect();
+            let path = std::path::Path::new(&args[1]);
+            let env = std::env::var("NYANPASU_SIGN_ROLE").unwrap();
+            writeln!(OpenOptions::new().create(true).append(true).open(&args[3]).unwrap(), "{} {} {}", args[2], env, path.file_name().unwrap().to_str().unwrap()).unwrap();
+            OpenOptions::new().append(true).open(path).unwrap().write_all(b"FAKECERT").unwrap();
+        }
+    "#,
+        "per_file_signer",
+    );
+    let log = dir.path().join("per file.txt");
+    args.sign_command = Some(format!(
+        "'{}' '{{file}}' '{{role}}' '{}'",
+        per_file.display(),
+        log.display()
+    ));
+    pack::pack(&args).unwrap();
+    assert_eq!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "sidecar sidecar helper.exe",
+            "app app test-app.exe",
+            "uninstaller uninstaller uninstall.exe",
+            "setup setup Installer Test_2.0.0-rc.2_x64-setup.exe"
+        ]
+    );
+
+    // A list per round: the installed executables together, then the setup.
+    let batch = compile(
+        dir.path(),
+        r#"
+        use std::{fs::OpenOptions, io::Write};
+        fn main() {
+            let args: Vec<_> = std::env::args().collect();
+            let mut log = OpenOptions::new().create(true).append(true).open(&args[2]).unwrap();
+            writeln!(log, "round").unwrap();
+            for line in std::fs::read_to_string(&args[1]).unwrap().lines() {
+                let (role, path) = line.split_once('\t').unwrap();
+                let path = std::path::Path::new(path);
+                writeln!(log, "{} {}", role, path.file_name().unwrap().to_str().unwrap()).unwrap();
+                OpenOptions::new().append(true).open(path).unwrap().write_all(b"FAKECERT").unwrap();
+            }
+        }
+    "#,
+        "batch_signer",
+    );
+    let log = dir.path().join("batch.txt");
+    args.sign_command = Some(format!(
+        "'{}' '{{list}}' '{}'",
+        batch.display(),
+        log.display()
+    ));
+    let output = pack::pack(&args).unwrap();
+    assert_eq!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "round",
+            "sidecar helper.exe",
+            "app test-app.exe",
+            "uninstaller uninstall.exe",
+            "round",
+            "setup Installer Test_2.0.0-rc.2_x64-setup.exe"
+        ]
+    );
+    assert!(fs::read(&output.setup).unwrap().ends_with(b"FAKECERT"));
 }
