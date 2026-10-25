@@ -51,9 +51,6 @@ msgstr "安装 {}"
 msgid "Version {}"
 msgstr "版本 {}"
 
-msgid "Install location: {}"
-msgstr "安装位置：{}"
-
 msgid "By installing, you agree to the GNU GPL v3.0 license"
 msgstr "安装即表示你同意 GNU GPL v3.0 许可证"
 

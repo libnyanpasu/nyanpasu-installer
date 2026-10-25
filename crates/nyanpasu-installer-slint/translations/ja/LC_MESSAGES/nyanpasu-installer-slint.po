@@ -51,9 +51,6 @@ msgstr "{} をインストール"
 msgid "Version {}"
 msgstr "バージョン {}"
 
-msgid "Install location: {}"
-msgstr "インストール先: {}"
-
 msgid "By installing, you agree to the GNU GPL v3.0 license"
 msgstr "インストールすると GNU GPL v3.0 ライセンスに同意したものとみなされます"
 

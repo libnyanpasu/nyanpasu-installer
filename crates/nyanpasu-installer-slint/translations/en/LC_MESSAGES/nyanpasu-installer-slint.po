@@ -51,9 +51,6 @@ msgstr "Install {}"
 msgid "Version {}"
 msgstr "Version {}"
 
-msgid "Install location: {}"
-msgstr "Install location: {}"
-
 msgid "By installing, you agree to the GNU GPL v3.0 license"
 msgstr "By installing, you agree to the GNU GPL v3.0 license"
 

@@ -208,6 +208,8 @@ pub trait Plugin {
 | 完成页：创建桌面快捷方式、运行应用                                                          | 保留                                     | 运行时以未提权身份启动                                                                                            |
 | WiX/MSI 旧安装检测并先卸载                                                                  | 删除                                     | Windows 早已只发 NSIS，不考虑 MSI 安装                                                                            |
 
+**欢迎页**：安装位置完整显示，不截断：按 WinUI 标注设置项的方式，小号标题“安装位置”下面是完整路径；路径太长时在 `\` 后换行（显示用的路径在每个分隔符后插入零宽空格），不会在文件夹名中间断开。
+
 **分层**：按 Windows 11 自带应用与 WinUI Gallery 的做法分两层，颜色取自 WinUI 主题资源（`Common_themeresources_any.xaml`）。底层是窗口底色（`SolidBackgroundFillColorBase`，浅色 `#F3F3F3`、深色 `#202020`），页面标题和底部按钮栏直接画在底层上，标题不再用蓝色渐变横幅；页面内容画在半透明内容层上（`LayerFillColorDefault`，上下各一条 `CardStrokeColorDefault` 描边）。欢迎页左侧放 NSIS 侧栏插画（来自主仓 `backend/tauri/templates/nsis-sidebar.bmp`，按 3 倍缩放转成 750×1437 JPEG，约 123 KiB），在 640×480 的初始尺寸下完整显示、不裁切；按钮栏横跨整个窗口宽度。
 
 **Mica 背景**：Windows 11 22H2（build 22621）及以上且未开高对比度时，窗口请求系统 Mica 背景（winit `with_system_backdrop(MainWindow)`）。这时底层改为透明，标题和按钮栏直接落在 Mica 上，内容层照常半透明叠在上面；对话框与报错条仍不透明。软件渲染保留 alpha，系统据此合成，不需要 GPU 渲染。更早的系统没有系统背景，透明窗口会直接透出后面的窗口，所以保持不透明底色。关闭“透明效果”、远程/无 vGPU 会话时系统自己画纯色背景（Sandbox 实测）。

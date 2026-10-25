@@ -98,7 +98,11 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
                     && !action(Action::Next),
             );
             w.set_per_machine(s.choices.scope == Scope::AllUsers);
-            w.set_install_dir(s.choices.directory.to_string_lossy().as_ref().into());
+            let directory = s.choices.directory.to_string_lossy();
+            w.set_install_dir(directory.as_ref().into());
+            // A zero-width space after each separator lets a long path wrap
+            // between folders instead of inside a name.
+            w.set_install_dir_shown(directory.replace('\\', "\\\u{200b}").into());
             w.set_desktop_shortcut(s.choices.desktop_shortcut);
             w.set_launch_after(s.choices.launch_after);
             w.set_delete_data(s.choices.remove_data);

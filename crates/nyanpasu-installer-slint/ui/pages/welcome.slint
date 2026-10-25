@@ -26,12 +26,25 @@ export component WelcomePage inherits Rectangle {
         Rectangle {
             height: 12px;
         }
-        Dim {
-            foreground: Palette.foreground;
-            text: @tr("Install location: {}", ViewState.install-dir);
-            horizontal-alignment: center;
-            wrap: no-wrap;
-            overflow: elide;
+        // The whole path, as a caption over its value the way WinUI labels a
+        // setting; a long path wraps between folders.
+        VerticalLayout {
+            spacing: 2px;
+            Dim {
+                foreground: Palette.foreground;
+                text: @tr("Location");
+                horizontal-alignment: center;
+            }
+            Text {
+                text: ViewState.install-dir-shown;
+                color: Palette.foreground;
+                font-size: 13px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+        Rectangle {
+            height: 4px;
         }
         if ViewState.has-license: VerticalLayout {
             alignment: center;
