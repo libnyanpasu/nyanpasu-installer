@@ -14,8 +14,7 @@ snafu.workspace = true
 strum.workspace = true
 raw-window-handle.workspace = true
 arboard.workspace = true
-# The version Slint resolves system fonts with, to pick the monospace family.
-fontique.workspace = true
+nyanpasu-slint.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
@@ -58,6 +57,7 @@ resvg.workspace = true
 
 [dev-dependencies]
 png.workspace = true
+nyanpasu-slint = { workspace = true, features = ['testing'] }
 
 [build-dependencies]
 slint-build.workspace = true

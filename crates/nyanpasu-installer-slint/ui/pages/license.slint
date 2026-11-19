@@ -1,7 +1,7 @@
 import { ViewCallbacks, ViewState } from "../state.slint";
 import { Button } from "std-widgets.slint";
 import { Footer } from "../widgets/footer.slint";
-import { LogView } from "../widgets/details.slint";
+import { LogView } from "@nyanpasu-slint";
 
 export component LicensePage inherits Rectangle {
     VerticalLayout {
@@ -10,6 +10,7 @@ export component LicensePage inherits Rectangle {
             text: ViewState.license-text;
             font-family: ViewState.monospace-font;
             follow-end: false;
+            wheel-lines: ViewState.wheel-lines;
         }
     }
 }
