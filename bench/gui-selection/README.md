@@ -52,7 +52,6 @@ Raw results are JSON lines under `results/`; every record carries `host_elevated
 ### Renderer benchmark (report §11)
 
 ```sh
-python ../../vendor/slint/vendor.py               # the patched Slint crates this workspace uses
 ./build-render.sh                                 # every renderer, and software,comp (§11.10)
 ./build-skia-static.sh                            # Skia alone; build-render.sh sets up the same
 (cd poc-wpf && dotnet publish -c Release -r win-x64 --self-contained false -o ../target/stage/poc-wpf)
@@ -62,8 +61,10 @@ python sandbox/run_render_sandbox.py --reps 2     # clean system, vGPU on; then 
 python summarize-render.py
 ```
 
-The baseline (report §11.3–§11.6) was built against the unpatched crates: drop the
-`[patch.crates-io]` section of `Cargo.toml` to reproduce it. With the patches (§11.7):
+The report measured Slint 1.18.1: the baseline (§11.3–§11.6) unpatched, §11.7–§11.8 with the
+patches that were under `vendor/slint/`. Those were removed when the installer moved to upstream
+Slint 1.19, and this workspace now builds upstream 1.19.0; check out a commit from before then to
+rerun the patched set-up (§11.7):
 
 ```sh
 STAGE=target/stage-patched ./build-render.sh
