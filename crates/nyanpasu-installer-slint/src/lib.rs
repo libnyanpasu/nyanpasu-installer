@@ -1,7 +1,6 @@
 //! Slint renderer over the installer session facade.
 #[cfg(windows)]
 mod dialog;
-mod font;
 mod language;
 #[cfg(windows)]
 mod logo;
@@ -148,8 +147,8 @@ pub fn run(
     match &view {
         View::Installer(w) => {
             let state = w.global::<ui::ViewState>();
-            state.set_monospace_font(font::monospace_font().into());
-            state.set_wheel_lines(platform::wheel_lines());
+            state.set_monospace_font(nyanpasu_slint::monospace_font().into());
+            state.set_wheel_lines(nyanpasu_slint::wheel_lines());
             state.set_backdrop(mica);
             compose_logo(w, &rescaled);
             show_shield(w, &rescaled);
@@ -567,7 +566,7 @@ fn centre_on_resume<C: ComponentHandle + 'static>(
     let weak = window.as_weak();
     Box::new(move |event_loop| {
         if let Some(window) = weak.upgrade() {
-            platform::centre(window.window(), size, event_loop);
+            nyanpasu_slint::centre(window.window(), size, event_loop);
         }
     })
 }

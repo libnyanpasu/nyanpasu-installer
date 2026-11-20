@@ -10,34 +10,16 @@ use nyanpasu_installer_core::{
     FailureKind, LogLine, Maintenance, PendingPrompt, Phase, PrimaryAction, Prompt, Scope, Screen,
     Snapshot, Step, StepKind, StepState, VersionRelation, model::Product,
 };
-use slint::{
-    ComponentHandle, PhysicalSize, PlatformError,
-    language::ColorScheme,
-    platform::{
-        Platform, WindowAdapter, WindowEvent,
-        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
-    },
-};
+use nyanpasu_slint::testing::HeadlessPlatform;
+use slint::{ComponentHandle, PhysicalSize, language::ColorScheme, platform::WindowEvent};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::atomic::{AtomicI32, AtomicU64},
     time::Duration,
 };
 use strum::IntoEnumIterator;
 
-struct HeadlessPlatform {
-    clock: Rc<Cell<Duration>>,
-}
-impl Platform for HeadlessPlatform {
-    fn duration_since_start(&self) -> Duration {
-        self.clock.get()
-    }
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
-    }
-}
 fn sample() -> Snapshot {
     Snapshot {
         reboot_required: false,
@@ -550,11 +532,9 @@ fn save(
 }
 #[test]
 fn snapshots_render_in_every_locale_and_scheme() {
-    let clock = Rc::new(Cell::new(Duration::ZERO));
-    slint::platform::set_platform(Box::new(HeadlessPlatform {
-        clock: clock.clone(),
-    }))
-    .unwrap();
+    let platform = HeadlessPlatform::default();
+    let clock = platform.clock();
+    slint::platform::set_platform(Box::new(platform)).unwrap();
     let preview = std::env::var_os("NYANPASU_INSTALLER_PREVIEW_DIR").map(PathBuf::from);
     if let Some(dir) = &preview {
         std::fs::create_dir_all(dir).unwrap();
@@ -587,7 +567,7 @@ fn snapshots_render_in_every_locale_and_scheme() {
                         w.global::<crate::ui::ViewState>()
                             .set_confirming_location(name.ends_with("-confirm"));
                         w.global::<crate::ui::ViewState>()
-                            .set_monospace_font(crate::font::monospace_font().into());
+                            .set_monospace_font(nyanpasu_slint::monospace_font().into());
                         // No DWM composes the logo here.
                         w.global::<crate::ui::ViewState>().set_logo_still(true);
                         View::Installer(w)
@@ -650,7 +630,7 @@ fn snapshots_render_in_every_locale_and_scheme() {
                 w.global::<Palette>().set_color_scheme(scheme);
                 let state = w.global::<crate::ui::ViewState>();
                 state.set_show_log(name.ends_with("-log"));
-                state.set_monospace_font(crate::font::monospace_font().into());
+                state.set_monospace_font(nyanpasu_slint::monospace_font().into());
                 state.set_backdrop(true);
                 (View::Installer(w), (640, 480))
             };

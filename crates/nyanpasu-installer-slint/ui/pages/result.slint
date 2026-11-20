@@ -7,7 +7,8 @@ import { Texts } from "../texts.slint";
 import { ViewState, ViewCallbacks } from "../state.slint";
 import { Badge } from "../widgets/icons.slint";
 import { AnimatedLogo } from "../widgets/animated-logo.slint";
-import { Details, LogView } from "../widgets/details.slint";
+import { Details } from "../widgets/details.slint";
+import { LogView } from "@nyanpasu-slint";
 
 export component ResultPage inherits Rectangle {
     if ViewState.page == Page.finished && !ViewState.show-log: VerticalLayout {
@@ -86,6 +87,7 @@ export component ResultPage inherits Rectangle {
         }
         LogView {
             text: ViewState.error-text;
+            wheel-lines: ViewState.wheel-lines;
             height: 120px;
         }
     }

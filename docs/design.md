@@ -75,7 +75,7 @@
 - 安装器是在用户机器上第一个运行、且必须独立工作的程序，不复用应用的 actor 体系；它不引入 tokio，用线程与通道。
 - `format` 由 stub 与 bundler 共享，是两个真实消费者，不是预先抽象。
 - 包位于本仓库 `crates/`，组成一个 workspace；`bench/gui-selection/` 是独立 workspace，不并入。
-- Slint 版本与 clash-nyanpasu 保持一致（当前 `=1.18.1`），直接用 `i-slint-backend-winit` + `renderer-software`，理由同 crash reporter（避开 Slint 选择器引入的 muda）。
+- Slint 版本与 clash-nyanpasu 保持一致（当前 `=1.19.0`），直接用 `i-slint-backend-winit` + `renderer-software`，理由同 crash reporter（避开 Slint 选择器引入的 muda）。与应用共用的 Slint 组件和辅助函数（`Fluent` 配色、`LogView`、等宽字体与窗口居中）来自 [`nyanpasu-slint`](https://github.com/libnyanpasu/nyanpasu-slint)。
 - `bench/gui-selection/crates/installer-core` 中经 benchmark 验证的提权、降权启动、等待进程退出与文件夹选择框代码迁入对应的包；bench 工具本身保持独立。
 
 ### 3.2 GUI 解耦：`InstallerClient` 门面
