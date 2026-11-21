@@ -2,6 +2,8 @@
 
 2026-10-25。目的：在安装包体积、打包耗时、安装时解压耗时和内存之间找平衡点。
 
+后续对比包含 MinLZ SIMD 和模拟单内核载荷。 [安装器载荷 MinLZ 与 zstd 对比](minlz.md)
+
 ## 现状
 
 - 载荷：全部文件依次写进一个 zstd 流（固实压缩），级别 19，`window_log(27)`（128 MiB 窗口），带校验和，单线程（`crates/nyanpasu-installer-format/src/payload.rs`）。安装器解压时限制 `window_log_max(27)`。
