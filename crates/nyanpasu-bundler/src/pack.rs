@@ -26,6 +26,7 @@ use crate::{
 /// Runtime variant selected by `--webview2`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WebView2Source {
+    None,
     /// CI supplies a bootstrapper; packaging never downloads it.
     Embed,
     /// The installer downloads it at runtime.
@@ -37,29 +38,39 @@ pub enum WebView2Source {
 impl FromStr for WebView2Source {
     type Err = Error;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "embed" => Ok(Self::Embed),
-            "download" => Ok(Self::Download),
-            "fixed" => Ok(Self::Fixed(None)),
-            _ => value
-                .strip_prefix("fixed=")
-                .filter(|s| !s.is_empty())
-                .map(|s| Self::Fixed(Some(s.into())))
-                .ok_or_else(|| Error::ValidateWebView2 {
-                    value: value.to_owned(),
-                }),
+        let (name, dir) = value
+            .split_once('=')
+            .map_or((value, None), |(name, dir)| (name, Some(dir)));
+        match (name.parse::<WebView2Mode>(), dir) {
+            (Ok(WebView2Mode::None), None) => Ok(Self::None),
+            (Ok(WebView2Mode::Embed), None) => Ok(Self::Embed),
+            (Ok(WebView2Mode::Download), None) => Ok(Self::Download),
+            (Ok(WebView2Mode::Fixed), dir) if dir != Some("") => {
+                Ok(Self::Fixed(dir.map(PathBuf::from)))
+            }
+            _ => Err(Error::ValidateWebView2 {
+                value: value.into(),
+            }),
         }
     }
 }
-
+impl WebView2Source {
+    fn mode(&self) -> WebView2Mode {
+        match self {
+            Self::None => WebView2Mode::None,
+            Self::Embed => WebView2Mode::Embed,
+            Self::Download => WebView2Mode::Download,
+            Self::Fixed(_) => WebView2Mode::Fixed,
+        }
+    }
+}
 impl fmt::Display for WebView2Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Embed => f.write_str("embed"),
-            Self::Download => f.write_str("download"),
-            Self::Fixed(None) => f.write_str("fixed"),
-            Self::Fixed(Some(path)) => write!(f, "fixed={}", path.display()),
+        f.write_str(self.mode().into())?;
+        if let Self::Fixed(Some(dir)) = self {
+            write!(f, "={}", dir.display())?
         }
+        Ok(())
     }
 }
 
@@ -67,10 +78,10 @@ impl fmt::Display for WebView2Source {
 #[derive(Clone, Debug, Args)]
 pub struct PackArgs {
     /// Base Tauri JSON config.
-    #[arg(long)]
-    pub tauri_config: PathBuf,
+    #[arg(long = "from-tauri", visible_alias = "tauri-config")]
+    pub tauri_config: Option<PathBuf>,
     /// Ordered RFC 7386 JSON merge patches.
-    #[arg(short = 'c', action = clap::ArgAction::Append)]
+    #[arg(short = 'c',requires="tauri_config", action = clap::ArgAction::Append)]
     pub config: Vec<PathBuf>,
     /// Product-specific plugin options.
     #[arg(long)]
@@ -84,15 +95,15 @@ pub struct PackArgs {
     /// Precompiled bare installer stub.
     #[arg(long)]
     pub stub: PathBuf,
-    /// Runtime variant; an embedded bootstrapper is the full-installer default.
+    /// Runtime variant: none, embed, download, fixed or fixed=<directory>.
     #[arg(long, default_value = "embed")]
     pub webview2: WebView2Source,
     /// Pre-downloaded bootstrapper, required for embed only.
     #[arg(long)]
     pub webview2_bootstrapper: Option<PathBuf>,
     /// Where a detected VC++ dependency comes from: download at install time, or
-    /// embed=<exe> for an offline setup, usually alongside `--webview2 fixed`.
-    #[arg(long, default_value = "download")]
+    /// embed (vc_redist.<arch>.exe in app-dir) or embed=<exe> for offline fixed builds.
+    #[arg(long, default_value = "auto")]
     pub vc_redist: VcRedistSource,
     /// Artifact directory (download artifacts use its nsis-updater subdirectory).
     #[arg(long)]
@@ -259,12 +270,17 @@ fn digest(path: &Path, destination: &str, kind: EntryKind) -> Result<Entry, Erro
 /// Pack an app without modifying any input and without network access. Only a
 /// configured signing command is executed; app, stub and sidecars are never run.
 pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
-    let config = config::load_tauri(&args.tauri_config, &args.config).context(LoadConfigSnafu)?;
+    let config = if let Some(path) = &args.tauri_config {
+        config::PackageManifest::from(
+            &config::load_tauri(path, &args.config).context(LoadConfigSnafu)?,
+        )
+    } else {
+        config::load_package(&args.installer_config).context(LoadConfigSnafu)?
+    };
+    let source = args.tauri_config.as_ref().unwrap_or(&args.installer_config);
     let installer = config::load_installer(&args.installer_config).context(LoadConfigSnafu)?;
     let filename = output_name(&config.product_name, &config.version, &args.target)?;
-    let config_path = std::path::absolute(&args.tauri_config).context(ResolvePathSnafu {
-        path: &args.tauri_config,
-    })?;
+    let config_path = std::path::absolute(source).context(ResolvePathSnafu { path: source })?;
     let config_dir = config_path.parent().unwrap();
     if (args.webview2 == WebView2Source::Embed) != args.webview2_bootstrapper.is_some() {
         return Err(Error::ValidateBootstrapper);
@@ -274,11 +290,8 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
         WebView2Source::Fixed(None) => Some(
             config_dir.join(
                 config
-                    .bundle
-                    .windows
-                    .webview_install_mode
-                    .as_ref()
-                    .and_then(|mode| mode.path.as_deref())
+                    .fixed_runtime
+                    .as_deref()
                     .unwrap_or(Path::new("WebView2")),
             ),
         ),
@@ -317,7 +330,7 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
             target: args.target.clone(),
         });
     }
-    let icon = config_dir.join(config.icon());
+    let icon = config_dir.join(&config.icon);
     // Rewritten once, before any user-supplied signer runs. The bare stub with
     // product resources is both the uninstaller and the base of the setup.
     let branded = resources::rewrite(&stub, &config, &icon).context(RewriteResourcesSnafu)?;
@@ -352,10 +365,12 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
         copy(source, &content.join(destination))?;
     }
 
-    let main = content.join(config.main_exe());
-    let mut main_bytes = fs::read(&main).context(ReadFileSnafu { path: &main })?;
-    marker::patch_bundle_type(&mut main_bytes).context(PatchMainSnafu { path: &main })?;
-    fs::write(&main, main_bytes).context(WriteFileSnafu { path: &main })?;
+    let main = content.join(config.executable.clone());
+    if args.tauri_config.is_some() {
+        let mut main_bytes = fs::read(&main).context(ReadFileSnafu { path: &main })?;
+        marker::patch_bundle_type(&mut main_bytes).context(PatchMainSnafu { path: &main })?;
+        fs::write(&main, main_bytes).context(WriteFileSnafu { path: &main })?;
+    }
     // The first round: what we build of the installed files. The uninstaller is
     // then carried as the setup's head, which the installer writes back out as
     // uninstall.exe, so the payload holds no second copy.
@@ -363,7 +378,7 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
     let mut round = signed_files(
         &signing,
         &files,
-        &config.main_exe(),
+        &config.executable,
         &content,
         &config,
         &args.target,
@@ -401,19 +416,26 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
     )
     .context(DeriveVcRuntimeSnafu)?;
     let vc_redist = if let Some(requirement) = vc_runtime {
-        Some(match &args.vc_redist {
-            VcRedistSource::Download => VcRedistMode::Download,
-            VcRedistSource::Embed(source) => {
-                let destination =
-                    format!("__aux/vc_redist.{}.exe", requirement.architecture.label());
-                copy(source, &content.join(&destination))?;
-                entries.push(digest(
-                    &content.join(&destination),
-                    &destination,
-                    EntryKind::VcRedist,
-                )?);
-                VcRedistMode::Embed
-            }
+        let source = match &args.vc_redist {
+            VcRedistSource::Auto if !matches!(args.webview2, WebView2Source::Fixed(_)) => None,
+            VcRedistSource::Download => None,
+            VcRedistSource::Auto | VcRedistSource::Offline => Some(args.app_dir.join(format!(
+                "vc_redist.{}.exe",
+                requirement.architecture.label()
+            ))),
+            VcRedistSource::Embed(file) => Some(file.clone()),
+        };
+        Some(if let Some(source) = source {
+            let destination = format!("__aux/vc_redist.{}.exe", requirement.architecture.label());
+            copy(&source, &content.join(&destination))?;
+            entries.push(digest(
+                &content.join(&destination),
+                &destination,
+                EntryKind::VcRedist,
+            )?);
+            VcRedistMode::Embed
+        } else {
+            VcRedistMode::Download
         })
     } else {
         None
@@ -425,15 +447,11 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
         product_name: config.product_name.clone(),
         version: config.version.clone(),
         identifier: config.identifier.clone(),
-        manufacturer: config.manufacturer().to_owned(),
-        main_binary_name: config.main_exe(),
-        install_mode: config.bundle.windows.nsis.install_mode,
-        allow_downgrades: config.bundle.windows.allow_downgrades.unwrap_or(true),
-        webview2: match args.webview2 {
-            WebView2Source::Embed => WebView2Mode::Embed,
-            WebView2Source::Download => WebView2Mode::Download,
-            WebView2Source::Fixed(_) => WebView2Mode::Fixed,
-        },
+        manufacturer: config.manufacturer.clone(),
+        main_binary_name: config.executable.clone(),
+        install_mode: config.install_mode,
+        allow_downgrades: config.allow_downgrades,
+        webview2: args.webview2.mode(),
         installer,
         entries,
         uninstaller: Some(uninstaller),
@@ -503,7 +521,7 @@ fn signed_files(
     files: &[SourceFile],
     main_exe: &str,
     content: &Path,
-    config: &config::TauriConfig,
+    config: &config::PackageManifest,
     target: &str,
     config_dir: &Path,
 ) -> Result<Vec<(PathBuf, Role)>, Error> {
@@ -518,7 +536,7 @@ fn signed_files(
         .map(|pattern| glob::Pattern::new(pattern).context(ParseSigningPatternSnafu { pattern }))
         .collect::<Result<Vec<_>, _>>()?;
     let mut sidecars = Vec::new();
-    for base in config.bundle.external_bin.as_deref().unwrap_or_default() {
+    for base in &config.tauri_sidecars {
         let file =
             collect::external_binary(base, target, config_dir).context(CollectInputsSnafu)?;
         sidecars.push(file.destination);
@@ -558,15 +576,23 @@ fn signed_files(
     Ok(round)
 }
 
-/// VC++ runtime source: downloaded unless the release pipeline embeds it.
+/// Auto embeds in fixed-runtime bundles and downloads in other bundles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VcRedistSource {
+    Auto,
     Embed(PathBuf),
+    Offline,
     Download,
 }
 impl FromStr for VcRedistSource {
     type Err = Error;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value == "auto" {
+            return Ok(Self::Auto);
+        }
+        if value == "embed" {
+            return Ok(Self::Offline);
+        }
         if value == "download" {
             return Ok(Self::Download);
         }

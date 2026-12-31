@@ -8,7 +8,9 @@ import { OptionCard } from "../widgets/option-card.slint";
 export component OptionsPage inherits Rectangle {
     VerticalLayout {
         padding: 24px;
-        spacing: 10px;
+        padding-top: 14px;
+        padding-bottom: 12px;
+        spacing: 8px;
         alignment: start;
         SectionTitle {
             foreground: Palette.foreground;
@@ -42,9 +44,6 @@ export component OptionsPage inherits Rectangle {
                 clicked => { ViewCallbacks.scope-selected(true); }
             }
         }
-        Rectangle {
-            height: 6px;
-        }
         SectionTitle {
             foreground: Palette.foreground;
             text: @tr("Location");
@@ -72,21 +71,21 @@ export component OptionsPage inherits Rectangle {
             text: @tr("This folder is not writable. Choose another folder or switch to All users.");
             color: Brand.danger;
         }
-        Rectangle {
-            height: 6px;
-        }
-        CheckBox {
-            text: @tr("Create a desktop shortcut");
-            checked <=> ViewState.desktop-shortcut;
-            enabled: ViewState.can-desktop;
-            toggled => { ViewCallbacks.desktop-changed(self.checked); }
+        VerticalLayout {
+            spacing: 4px;
+            for opt in ViewState.options: CheckBox {
+                text: opt.label;
+                checked: opt.active;
+                enabled: ViewState.can-option;
+                toggled => { ViewCallbacks.option-changed(opt.id,self.checked); }
+            }
         }
     }
 
     if ViewState.has-license: Link {
         accent-background: Palette.accent-background;
         accent: Brand.accent;
-        text: @tr("GNU GPL v3.0 license");
+        text: ViewState.license-name == "" ? @tr("License") : ViewState.license-name;
         x: 24px; y: parent.height - 24px;
         enabled: ViewState.can-license;
         font-size: 12px;

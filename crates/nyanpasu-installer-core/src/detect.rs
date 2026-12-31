@@ -32,7 +32,7 @@ impl From<Scope> for Hive {
 }
 
 /// Registry values needed by the portable engine.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Value {
     String(String),
     Dword(u32),
@@ -49,6 +49,12 @@ pub type Key = BTreeMap<String, Value>;
 /// Reads/writes one key atomically; `None` deletes that key. Adapters must not
 /// delete siblings. Protocol trees are removed through `remove_tree` explicitly.
 pub trait Registry: Send {
+    fn notify_environment(&mut self) {}
+    fn set_value(&mut self, hive: Hive, path: &str, name: &str, value: &Value) -> io::Result<()> {
+        let mut key = self.read_key(hive, path)?.unwrap_or_default();
+        key.insert(name.into(), value.clone());
+        self.write_key(hive, path, Some(&key))
+    }
     fn read_key(&mut self, hive: Hive, path: &str) -> io::Result<Option<Key>>;
     fn write_key(&mut self, hive: Hive, path: &str, key: Option<&Key>) -> io::Result<()>;
     fn remove_value(&mut self, hive: Hive, path: &str, name: &str) -> io::Result<()>;
@@ -162,7 +168,24 @@ pub fn detect_scope(
         value: version_text,
         source,
     })?;
-    let main_binary = string(&key, "MainBinaryName").unwrap_or_else(|| product.main_binary.clone());
+    let mut main_binary =
+        string(&key, "MainBinaryName").unwrap_or_else(|| product.main_binary.clone());
+    if product.identifier == "moe.elaina.clash.nyanpasu"
+        && !fs
+            .exists(&directory.join(&main_binary))
+            .map_err(|source| Error::ReadRecord {
+                path: directory.clone(),
+                source,
+            })?
+        && fs
+            .exists(&directory.join("clash-nyanpasu.exe"))
+            .map_err(|source| Error::ReadRecord {
+                path: directory.clone(),
+                source,
+            })?
+    {
+        main_binary = "clash-nyanpasu.exe".into();
+    }
     if let Err(source) = crate::transaction::recover_stale(fs, &directory, events) {
         if matches!(&source, crate::transaction::Error::File { source, .. } if source.kind() == io::ErrorKind::PermissionDenied)
         {
@@ -190,22 +213,23 @@ pub fn detect_scope(
             .map_err(io::Error::other)
             .and_then(|record| {
                 crate::model::UninstallSpec::try_from(record).map_err(io::Error::other)
-            })
-            .and_then(|spec| {
+            });
+        match record {
+            Ok(spec) => {
                 if spec.product.name != product.name
                     || spec.product.identifier != product.identifier
                     || spec.product.manufacturer != product.manufacturer
                     || spec.scope != scope
                 {
-                    Err(io::Error::other(
-                        "record identity does not match detected product/scope",
-                    ))
-                } else {
-                    Ok(spec.record)
+                    return Err(Error::ReadRecord {
+                        path: record_path,
+                        source: io::Error::other(
+                            "record identity does not match detected product/scope",
+                        ),
+                    });
                 }
-            });
-        match record {
-            Ok(record) => InstallKind::Recorded(Box::new(record)),
+                InstallKind::Recorded(Box::new(spec.record))
+            }
             Err(error) => {
                 events.emit(crate::events::Event::Warning {
                     phase: crate::engine::Phase::Init,
@@ -268,6 +292,37 @@ pub fn compare(installed: &Version, incoming: &Version) -> VersionRelation {
         Ordering::Equal => VersionRelation::Same,
         Ordering::Greater => VersionRelation::Upgrade,
     }
+}
+
+/// Never guess between scopes. A supplied directory must also match when only
+/// one hive exists, so stale updater invocations cannot replace another copy.
+pub fn select_instance(
+    fs: &mut dyn Fs,
+    mut candidates: Vec<ExistingInstall>,
+    update: bool,
+    directory: Option<&std::path::Path>,
+) -> io::Result<Option<ExistingInstall>> {
+    if let Some(dir) = directory {
+        let mut matches = vec![];
+        for candidate in candidates {
+            if fs.same_directory(&candidate.directory, dir)? {
+                matches.push(candidate)
+            }
+        }
+        if matches.is_empty() && !update {
+            return Err(io::Error::other("existing installation directory differs"));
+        }
+        candidates = matches;
+    }
+    if candidates.len() > 1 {
+        return Err(io::Error::other(
+            "multiple installations; specify the exact installation directory or scope",
+        ));
+    }
+    if update && candidates.is_empty() {
+        return Err(io::Error::other("no matching installation for /UPDATE"));
+    }
+    Ok(candidates.pop())
 }
 
 #[cfg(test)]

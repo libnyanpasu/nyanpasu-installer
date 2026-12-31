@@ -53,10 +53,13 @@ fn fresh(case: &Fixture) {
     let package = case.pack("2.0.0", true);
     case.install(&package.setup);
     let record = record(case);
-    assert_eq!(
-        record,
-        InstallRecord::from_manifest(&package.manifest, Scope::CurrentUser).unwrap()
-    );
+    let mut expected = InstallRecord::from_manifest(&package.manifest, Scope::CurrentUser).unwrap();
+    expected.instance = format!("{}:CurrentUser:{}", case.identifier, case.install.display());
+    if let Some(stub) = package.manifest.uninstaller {
+        expected.installed_paths.push("uninstall.exe".into());
+        expected.hashes.insert("uninstall.exe".into(), stub.sha256);
+    }
+    assert_eq!(record, expected);
     assert!(record.installer.service.is_none());
     for entry in &package.manifest.entries {
         if record.installed_paths.contains(&entry.path) {
@@ -100,8 +103,8 @@ fn fresh(case: &Fixture) {
         .iter()
         .filter(|e| record.installed_paths.contains(&e.path))
         .map(|e| e.len)
-        .sum::<u64>()
-        .div_ceil(1024) as u32;
+        .sum::<u64>();
+    let size = (size + package.manifest.uninstaller.map_or(0, |u| u.len)).div_ceil(1024) as u32;
     assert_eq!(key["EstimatedSize"], Value::Dword(size));
     let preferences = WindowsRegistry
         .read_key(Hive::CurrentUser, &case.product_key())
@@ -118,6 +121,10 @@ fn fresh(case: &Fixture) {
 }
 
 fn nsis_update(case: &Fixture, raw: &str, forwarded: &[&str]) {
+    write(
+        case.install.join("WebView2/old-runtime.txt"),
+        b"fixed runtime",
+    );
     let old_main = format!("{}-old.exe", case.protocol);
     write(case.install.join(&old_main), b"stale known old main");
     write(
@@ -274,7 +281,7 @@ fn uninstall(case: &Fixture, delete_data: bool) {
         WindowsRegistry
             .read_key(Hive::CurrentUser, &case.pointer_key())
             .unwrap()
-            .is_none(),
+            .is_none_or(|k| !k.contains_key("AppDir")),
         delete_data
     );
     assert!(case.path("custom-data/keep.txt").exists());

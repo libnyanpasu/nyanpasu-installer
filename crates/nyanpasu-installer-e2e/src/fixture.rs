@@ -216,7 +216,7 @@ impl Fixture {
             .unwrap(),
         );
         pack(&PackArgs {
-            tauri_config: self.path("tauri.conf.json"),
+            tauri_config: Some(self.path("tauri.conf.json")),
             config: vec![self.path("override.json")],
             installer_config: self.path("installer.toml"),
             target: TARGET.into(),
@@ -379,7 +379,7 @@ impl Fixture {
                     "/t",
                     "REG_SZ",
                     "/d",
-                    "test-only",
+                    &format!("\"{}\"", self.install.join(&self.binary).display()),
                     "/f"
                 ])
                 .output()
@@ -581,7 +581,7 @@ pub fn prepare_sandbox() {
         .unwrap(),
     );
     let package = pack(&PackArgs {
-        tauri_config: case.path("clash-tauri.conf.json"),
+        tauri_config: Some(case.path("clash-tauri.conf.json")),
         config: vec![case.path("sandbox-override.json")],
         installer_config: case.path("installer.toml"),
         target: TARGET.into(),

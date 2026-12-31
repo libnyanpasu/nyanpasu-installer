@@ -9,6 +9,7 @@ pub mod engine;
 pub mod events;
 pub mod integration;
 pub mod model;
+pub mod options;
 pub mod payload;
 pub mod plugins;
 pub mod session;

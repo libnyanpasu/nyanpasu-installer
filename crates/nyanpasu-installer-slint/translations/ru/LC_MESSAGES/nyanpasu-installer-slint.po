@@ -51,12 +51,6 @@ msgstr "Установка {}"
 msgid "Version {}"
 msgstr "Версия {}"
 
-msgid "By installing, you agree to the GNU GPL v3.0 license"
-msgstr "Устанавливая программу, вы принимаете лицензию GNU GPL v3.0"
-
-msgid "GNU GPL v3.0 license"
-msgstr "Лицензия GNU GPL v3.0"
-
 msgid "Install for"
 msgstr "Установить для"
 
@@ -359,3 +353,18 @@ msgstr "Подтвердите папку установки"
 
 msgid "Change location"
 msgstr "Изменить папку"
+
+msgid "Add the CLI to PATH"
+msgstr "Добавить CLI в PATH"
+
+msgid "Create a Start menu shortcut"
+msgstr "Создать ярлык в меню «Пуск»"
+
+msgid "Start automatically at sign-in"
+msgstr "Запускать при входе в систему"
+
+msgid "Folders relocated using storage-location.yaml will be kept."
+msgstr "Папки, перенесённые через storage-location.yaml, сохранятся."
+
+msgid "By installing, you agree to the license"
+msgstr "Устанавливая программу, вы принимаете лицензию"

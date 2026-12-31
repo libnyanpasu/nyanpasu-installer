@@ -51,12 +51,6 @@ msgstr "安装 {}"
 msgid "Version {}"
 msgstr "版本 {}"
 
-msgid "By installing, you agree to the GNU GPL v3.0 license"
-msgstr "安装即表示你同意 GNU GPL v3.0 许可证"
-
-msgid "GNU GPL v3.0 license"
-msgstr "GNU GPL v3.0 许可证"
-
 msgid "Install for"
 msgstr "安装范围"
 
@@ -359,3 +353,18 @@ msgstr "确认安装位置"
 
 msgid "Change location"
 msgstr "更改位置"
+
+msgid "Add the CLI to PATH"
+msgstr "将命令行工具添加到 PATH"
+
+msgid "Create a Start menu shortcut"
+msgstr "创建开始菜单快捷方式"
+
+msgid "Start automatically at sign-in"
+msgstr "登录时自动启动"
+
+msgid "Folders relocated using storage-location.yaml will be kept."
+msgstr "通过 storage-location.yaml 迁移的外部目录将会保留。"
+
+msgid "By installing, you agree to the license"
+msgstr "安装即表示你同意许可协议"

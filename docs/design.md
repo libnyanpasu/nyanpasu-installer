@@ -100,7 +100,7 @@
 
 ### 3.3 一个 exe 承担安装、更新、卸载
 
-- 载荷存在时为 setup；安装时把**不带载荷的已签名 stub** 作为普通文件 `uninstall.exe` 写入安装目录，因此卸载器与安装器是同一份代码、同一签名。和 NSIS 从安装器自身写出卸载器一样，载荷里不另存一份：setup 的开头就是这个已签名的 stub，安装时截出这一段，恢复 setup 签名改写过的 PE 校验和与证书表目录项（Authenticode 哈希不覆盖这两处），再把载荷定位区复原为未回填状态，得到与签名时逐字节相同的文件；manifest 记录它的长度、SHA-256 与这两个原值（`uninstaller` 字段，格式版本 5），安装时校验哈希。
+- 载荷存在时为 setup；安装时把**不带载荷的已签名 stub** 作为普通文件 `uninstall.exe` 写入安装目录，因此卸载器与安装器是同一份代码、同一签名。和 NSIS 从安装器自身写出卸载器一样，载荷里不另存一份：setup 的开头就是这个已签名的 stub，安装时截出这一段，恢复 setup 签名改写过的 PE 校验和与证书表目录项（Authenticode 哈希不覆盖这两处），再把载荷定位区复原为未回填状态，得到与签名时逐字节相同的文件；manifest 记录它的长度、SHA-256 与这两个原值（`uninstaller` 字段，格式版本 6），安装时校验哈希。
 - `uninstall.exe` 运行时先把自己复制到 `%TEMP%` 并以原参数重新启动，再由临时副本删除安装目录（替代 NSIS 的 `_?=` 机制）；临时副本退出前用 `MoveFileEx(..., MOVEFILE_DELAY_UNTIL_REBOOT)` 或自删批处理清理自身（实施时二选一并测试）。
 
 ## 4. 生命周期与插件
@@ -112,7 +112,7 @@
 | `Init`            | 参数解析、已有安装探测完成后，显示首页前 | `.onInit`                                                             | 是               |
 | `BeforeInstall`   | 用户确认后、触碰任何文件前（安装与更新） | `NSIS_HOOK_PREINSTALL`；Velopack `obsolete`（对旧版）                 | 是               |
 | `StopApp`         | 文件替换前                               | `StopCoreByService` + `CheckAllNyanpasuProcesses`                     | 是               |
-| `AfterFiles`      | 文件事务提交后、注册表与快捷方式写入前   | —                                                                     | 是（触发回滚）   |
+| `AfterFiles`      | 文件就位后、事务提交前   | —                                                                     | 是（触发回滚）   |
 | `AfterInstall`    | 注册表、快捷方式写入后                   | `NSIS_HOOK_POSTINSTALL`；Velopack `install` / `updated`               | 否（失败只记录） |
 | `BeforeUninstall` | 卸载确认后、删文件前                     | `NSIS_HOOK_PREUNINSTALL`；Velopack `uninstall`                        | 是               |
 | `AfterUninstall`  | 删文件与注册表之后                       | `NSIS_HOOK_POSTUNINSTALL`                                             | 否               |
@@ -126,8 +126,15 @@
 
 ### 4.2 接口
 
+集成 Hook 通过 `HookOptionSpec` 声明界面选项和 CLI 开关，`Choices.options` 保留升级时的现场状态，提权时按原计划续跑。新装默认勾选桌面和开始菜单，`/NS`、`/NO_DESKTOP_SHORTCUT`、`/NO_START_MENU_SHORTCUT` 可关闭。配置了 `cli-path` 的产品交互新装默认加入 PATH，静默新装默认关闭，`/NO_ADD_TO_PATH` 优先于 `/ADD_TO_PATH`。升级保留实际 PATH，`CliInPath` 只作旧偏好，显式关闭仅撤销本实例添加的项。配置了 `run-value` 才提供开机启动，默认关闭，可传 `/AUTOSTART` 或 `/NO_AUTOSTART`。
+
+`HookJournal` 在产品和范围对应的注册表独立键中先写入逆操作和事务路径，再修改集成。恢复时依据同一文件提交标记判断是否逆序还原系统集成和文件。保活名单从 Restart Manager 和终止名单中排除，同卷移动到备份区，提交后无法清理的备份留待下次回收。
+
+
 ```rust
-pub trait Plugin {
+pub trait Hook {
+    fn options(&self) -> &'static [HookOptionSpec];
+    fn apply(&self, plan: &Plan, cx: &mut Context<'_>, journal: &mut HookJournal) -> Result<(), integration::Error>;
     fn name(&self) -> &'static str;
     fn on(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError>;
 }
@@ -135,7 +142,7 @@ pub trait Plugin {
 
 - `Phase` 是 `#[repr(u8)]` 枚举，`on` 内部 `match` 自己关心的阶段，其余返回 `Ok(())`。不用每阶段一个默认方法，避免新增阶段时静默无人处理；需要列举阶段时用 strum 派生。
 - `PluginError` 每个插件用自己的 snafu 错误类型，按失败步骤命名变体，统一实现 `std::error::Error` 后装箱给引擎。
-- 插件在编译期注册（stub 的组合根 `main.rs` 里一个 `Vec<Box<dyn Plugin>>`）。不做动态库加载：安装器单文件且需签名，运行时加载外部 DLL 既增加攻击面也破坏单文件。
+- 插件在编译期注册（stub 的组合根 `main.rs` 里一个 `Vec<Box<dyn Hook>>`）。不做动态库加载：安装器单文件且需签名，运行时加载外部 DLL 既增加攻击面也破坏单文件。
 
 ### 4.3 应用进程 hook（Velopack 式，仅协议）
 
@@ -157,14 +164,14 @@ pub trait Plugin {
 | `GracefulStop` | `StopApp`、`BeforeUninstall` | 对配置进程的所有顶层窗口（含隐藏窗口与 `HWND_MESSAGE` 子窗口）发送 `WM_QUERYENDSESSION`、`WM_ENDSESSION(TRUE, ENDSESSION_CLOSEAPP)`，总超时默认 10000 ms。等待退出，让应用自己还原代理；超时警告后进入原有停止路径。per-user 仅当前会话。 |
 | `StopCoreViaService` | `StopApp`、`BeforeUninstall` | 服务程序存在时运行 `rpc stop-core`，失败只记录。 |
 | `StopProcesses` | `StopApp`、`BeforeUninstall` | Restart Manager 关闭占用安装文件的进程，再按名单终止；交互询问，`/P`、`/S` 自动确认。 |
-| `ResetSystemProxy` | `BeforeUninstall`，非更新 | 在交互用户上下文读取 WinINet 默认 LAN 连接。PROXY_SERVER 的所有端点匹配配置才清除 PROXY；PAC 仅匹配显式 URL 前缀时清除。保留原有 AUTO_DETECT，不凭空增加。设 DIRECT 后发 SETTINGS_CHANGED、PROXY_SETTINGS_CHANGED、REFRESH；外部代理不动。 |
-| `RemoveService`（`PrivilegedTeardown`） | `BeforeUninstall`，非更新，删文件前 | 只读探测存在的服务、服务数据目录、HKLM 自启值与自有协议，一次提权批量清理。服务先调用 `uninstall`，再通过 SCM 确保停止、删除（程序缺失时直接 SCM）；最后删除配置的数据目录。 |
-| `RemoveIntegrations` | `AfterUninstall`，非更新 | 交互用户的 Run 与 StartupApproved\Run 两个值、自有 HKCU 协议。HKLM WOW6432Node Run 与原生 StartupApproved\Run32、HKLM\Software\Classes 协议已在前面的提权批次处理。协议仅当命令目标等于安装目录主程序，或默认值等于 `URL:<identifier>` 才删除；不使用合并视图 HKCR。 |
-| `RemoveAppData` | `AfterUninstall`，非更新且勾选删除数据 | 在用户上下文删除配置的 Known Folder 子目录与产品首选项。读取 AppDir 指针并记录自定义目录，删除指针键；绝不递归删除任意指针目标。 |
+| `ResetSystemProxy` | `AfterUninstall`，非更新 | 在交互用户上下文读取 WinINet 默认 LAN 连接。PROXY_SERVER 的所有端点匹配配置才清除 PROXY；PAC 仅匹配显式 URL 前缀时清除。保留原有 AUTO_DETECT，不凭空增加。设 DIRECT 后发 SETTINGS_CHANGED、PROXY_SETTINGS_CHANGED、REFRESH；外部代理不动。 |
+| `RemoveService`（`PrivilegedTeardown`） | `BeforeUninstall`，非更新 | 提交前核验服务独占性和路径并完成授权，提交后清理服务、HKLM 自启值与自有协议。服务先调用 `uninstall`，再通过 SCM 确保停止、删除（程序缺失时直接 SCM）；最后删除配置的数据目录。 |
+| `RemoveIntegrations` | `AfterUninstall`，非更新 | 交互用户的 Run 与 StartupApproved\Run 两个值、自有 HKCU 协议。HKLM WOW6432Node Run 与原生 StartupApproved\Run32、HKLM\Software\Classes 协议已在前面的提权批次处理。协议仅当命令目标等于安装目录主程序才删除；不使用合并视图 HKCR。 |
+| `RemoveAppData` | `AfterUninstall`，非更新且勾选删除数据 | 在用户上下文删除配置的 Known Folder 子目录与产品首选项。读取 AppDir 指针并记录自定义目录，只删除指针值；绝不递归删除任意指针目标。 |
 | `WebView2` | `BeforeInstall`，非更新 | §6.3。 |
 | `VcRuntime` | `BeforeInstall`，安装及更新 | §6.3.1。按载荷导入表检测最低版本；一个自提权任务批次安装，失败可继续。 |
 
-**主动提权**：服务/HKLM 清理不再委托 PowerShell。stub 在读取载荷和卸载自复制前识别 `--nyanpasu-elevated-task <hex JSON>`，通过自身 `ShellExecuteExW(runas)` 执行 core 定义的类型化任务，等待退出，读取临时 JSON 的逐任务结果与退出码。没有特权工作时不弹 UAC；per-user 会话永不整体提权（M4）。UAC 拒绝时交互询问是否保留列出的服务/HKLM 项并继续，取消则中止；`/P`、`/S` 警告后继续且卸载退出码仍为 0。失败与遗留项目都写日志。
+**主动提权**：服务/HKLM 清理不再委托 PowerShell。stub 在读取载荷和卸载自复制前识别 `--nyanpasu-elevated-task <hex JSON>`，通过自身 `ShellExecuteExW(runas)` 执行 core 定义的类型化任务，等待退出，读取临时 JSON 的逐任务结果与退出码。没有特权工作时不弹 UAC；per-user 会话永不整体提权（M4）。UAC 拒绝则退出。提权子进程等待文件提交后才执行清理，失败时保留卸载入口、清单与卸载器以供重试。
 
 会话已提权时，HKCU/代理/用户数据任务通过 `--nyanpasu-user-task` 与 Explorer 的非提权 token 执行并等待结果；UAC 关闭、Explorer 也已提权时原地执行。任务上下文由 OS token 判定，隐藏参数不代表已获权限。更新跳过所有持久状态清理；TUN 随核心停止消失，不改 UWP loopback exemptions。
 
@@ -235,15 +242,15 @@ pub trait Plugin {
 ### 6.3 WebView2
 
 - 检测 `EdgeUpdate\Clients\{F3017226-...}\pv`（HKLM WOW6432Node、HKLM、HKCU），存在则跳过；`/UPDATE` 不安装。
-- 三种来源由打包参数决定：`embed`（载荷带 bootstrapper，完整安装器默认）、`download`（运行时下载 bootstrapper，updater 产物用，与 Tauri `v1Compatible` 重打 `nsis-updater/` 的做法一致）、`fixed`（载荷带 `WebView2/`，不检测）。
+- 通用程序可用 `none` 禁用依赖。执行引导器前锁定文件并验证微软签名，独立超时 600 秒，支持取消，完成后复检。其余来源包括`embed`（载荷带 bootstrapper，完整安装器默认）、`download`（运行时下载 bootstrapper，updater 产物用，与 Tauri `v1Compatible` 重打 `nsis-updater/` 的做法一致）、`fixed`（载荷带 `WebView2/`，不检测）。
 - `minimumWebview2Version` 当前未配置，不实现。
 
 ### 6.3.1 Visual C++ v14 运行库（Card H）
 
 - bundler 用 `object` 解析每个 **InstalledFile** PE（包括资源目录中的 DLL 与生成的卸载器），匹配不区分大小写的 `vcruntime140*.dll`、`msvcp140*.dll`、`concrt140.dll`、`vcomp140.dll` 导入。最低版本取所有匹配文件的 `14.<MinorLinkerVersion>.0.0` 最大值，架构取目标 triple；非 PE 不参与，损坏的 PE 拒绝打包。已发布 rc.2 的 x64 载荷导出最低 `14.51.0.0`。
-- manifest 增加可选 `VcRuntimeRequirement { minimum: Version, architecture }` 与来源；四段版本按数字比较，接受 `major.minor[.build[.revision]]`。载荷/locator 格式由 3 升为 **4**，旧布局拒绝；卸载 record JSON 保持 2，运行库不属于卸载文件。
+- manifest 增加可选 `VcRuntimeRequirement { minimum: Version, architecture }` 与来源；四段版本按数字比较，接受 `major.minor[.build[.revision]]`。载荷/locator 格式为 **6**，旧布局拒绝；卸载 record JSON 为 **3**，兼容读取旧版 2，运行库不属于卸载文件。
 - `[vc-runtime] minimum` 仅允许提高已检测的依赖下限，降低时报错；未检测到导入时不会凭空创建依赖。`skip = true` 显式禁用。没有依赖时不带 redist、不联网、不提权。
-- 默认按需下载（`--vc-redist download`，即不传该参数）：缺失或过旧时才通过与 WebView2 共享的 WinINet 流式下载 port 获取，大多数机器已经装有运行库，安装包因此少带约 18.8 MB（本身已压缩、无法再压缩，见 benchmark `compression.md`）。只有显式传 `--vc-redist embed=<vc_redist.<arch>.exe>` 才内嵌，通常与 `--webview2 fixed` 一起用于离线变体；内嵌文件是辅助条目 `VcRedist`，只在临时目录展开。bundler 不联网。
+- 标准版和更新包按需下载（`--vc-redist download`）：缺失或过旧时才通过与 WebView2 共享的 WinINet 流式下载 port 获取，大多数机器已经装有运行库，安装包因此少带约 18.8 MB（本身已压缩、无法再压缩，见 benchmark `compression.md`）。默认 `auto` 在 `--webview2 fixed` 时内嵌 app-dir 下对应架构的运行库，也可显式传 `--vc-redist embed` 或 `--vc-redist embed=<vc_redist.<arch>.exe>`；内嵌文件是辅助条目 `VcRedist`，只在临时目录展开。bundler 不联网。
 - 来源：[Microsoft Learn：Latest supported Visual C++ Redistributable downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)。永久 v14 链接为 `https://aka.ms/vc14/vc_redist.x64.exe`、`https://aka.ms/vc14/vc_redist.arm64.exe`。2026-10-24 主机 `curl -I -L` 验证两个链接均经 `/vs/18/release/` 重定向到 `download.visualstudio.microsoft.com` 并返回 **200**；不把当前具体版本 URL 固化。Microsoft 要求 redistributable 版本不低于构建工具版本。
 - 检测 HKLM **32 位视图** `SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\<x64|arm64>`：`Installed=1`，读取 DWORD `Major/Minor/Bld/Rbld`，缺失或非法值报告错误。移植 `nyanpasu-windows-dependencies/src/dependency.rs::visual_cpp_runtime` 的逻辑，避免该 crate 的 Windows 0.100 / WinRT 依赖进入静态 CRT stub；本工程沿用 Windows 0.62。
 - 安装和 `/UPDATE` 都检测；足够新则记录版本并跳过。缺失/过旧时先验证 WinVerifyTrust Authenticode 信任及已验证签署证书的组织字段严格等于 **Microsoft Corporation**，然后通过自己的 `InstallVcRuntime` 提权任务运行 `/install /quiet /norestart`。未提权只请求一次自提权；已提权在进程内执行，不让 redist 自行触发第二次 UAC。提权端再次验证并保持只允许读共享的文件句柄直到子进程结束，防止验证后替换文件。
@@ -308,13 +315,13 @@ Slint 将依赖缩进显示为复用的无全局依赖 StepItem；下载子项�
 
 ```text
 nyanpasu-bundler pack
-  --tauri-config backend/tauri/tauri.conf.json [-c <override.json>]...
+  --from-tauri backend/tauri/tauri.conf.json [-c <override.json>]...
   --installer-config backend/tauri/installer.toml
   --target x86_64-pc-windows-msvc
   --app-dir backend/target/x86_64-pc-windows-msvc/release
   --stub <nyanpasu-installer.exe>
-  --webview2 embed|download|fixed[=<dir>]
-  [--vc-redist download|embed=<path-to-redist>]   # 默认 download
+  --webview2 none|embed|download|fixed[=<dir>]
+  [--vc-redist auto|download|embed[=<path-to-redist>]]
   --out <dir>
   [--sign-command "<template with {file} [{role}] or {list}>"]
   [--updater-zip]
@@ -336,12 +343,13 @@ nyanpasu-bundler pack
 
 ```toml
 [processes]
-names = ['Clash Nyanpasu.exe', 'clash.exe', 'clash-rs.exe', 'clash-rs-alpha.exe', 'mihomo.exe', 'mihomo-alpha.exe', 'meow.exe', 'meow-alpha.exe']
+preserve-running = ['nyanpasu-cli.exe']
+names = ['Clash Nyanpasu.exe', 'clash-nyanpasu.exe', 'clash.exe', 'clash-rs.exe', 'clash-rs-alpha.exe', 'mihomo.exe', 'mihomo-alpha.exe', 'meow.exe', 'meow-alpha.exe']
 graceful = ['Clash Nyanpasu.exe']
 graceful-timeout-ms = 10000
 
 [system-proxy]
-servers = ['127.0.0.1:*']
+servers = []
 pac-url-prefixes = []
 
 [service]
@@ -354,6 +362,8 @@ dirs = ['{AppData}/moe.elaina.clash.nyanpasu', '{LocalAppData}/moe.elaina.clash.
 dir-pointer = { key = 'Software\Clash Nyanpasu', value = 'AppDir' }
 
 [integrations]
+cli-path = true
+license-name = 'GNU GPL v3.0'
 run-value = 'Clash Nyanpasu'
 protocols = ['clash', 'clash-nyanpasu']
 
@@ -378,7 +388,7 @@ protocols = ['clash', 'clash-nyanpasu']
 
 ### 7.4 updater 签名
 
-`.sig` 必须与 Tauri 完全一致（minisign 签名框整体 base64，可信注释含 `timestamp`、`file`、`version`），否则 `updater-platforms.ts` 的版本校验与插件验签都会失败。继续调用现有的 `tauri signer sign --app-version`（`sign-nightly-updater.ts` 已这样做），由 clash-nyanpasu 的新 Deno 任务 `release:sign-windows-updater` 对 `-setup.exe` 与 `.nsis.zip` 签名；bundler 不重新实现 minisign，也不接触 updater 私钥。
+`.sig` 必须与 Tauri 完全一致（minisign 签名框整体 base64，可信注释含 `timestamp`、`file`、`version`），否则 `updater-platforms.ts` 的版本校验与插件验签都会失败。继续调用现有的 `tauri signer sign --app-version`（`sign-nightly-updater.ts` 已这样做），由 clash-nyanpasu 的Node.js 任务 `pnpm run ops release sign-windows-updater` 对 `-setup.exe` 与 `.nsis.zip` 签名；bundler 不重新实现 minisign，也不接触 updater 私钥。
 
 ## 8. 与 Tauri 升级机制的兼容
 
@@ -418,9 +428,9 @@ protocols = ['clash', 'clash-nyanpasu']
 
 clash-nyanpasu（沿用 enable-loopback 的做法）：
 
-1. 以 submodule `backend/nyanpasu-installer` 指向本仓库，gitlink 即版本 pin；`deno task prepare:check` 按该 submodule 的版本下载对应 release 附件并校验 SHA-256，不在主仓编译。
-2. `deps-build-windows-nsis.yaml`：保留 `tauri build --no-bundle`；用 `deno task bundle:windows`（包装 `nyanpasu-bundler pack`，读取 channel、arch、变体）替代 `tauri bundle --bundles nsis`；fixed 变体同样调用一次。
-3. 新增 `deno task release:sign-windows-updater`，替代 `tauri bundle` 内置签名与 nightly 的单独重签。
+1. 以 submodule `backend/nyanpasu-installer` 指向本仓库，gitlink 即版本 pin；`pnpm run prepare:check` 按该 submodule 的版本下载对应 release 附件并校验 SHA-256，不在主仓编译。
+2. `deps-build-windows-nsis.yaml`：保留 `tauri build --no-bundle`；用 `pnpm run ops release bundle-windows`（包装 `nyanpasu-bundler pack`，读取 channel、arch、变体）替代 `tauri bundle --bundles nsis`；fixed 变体同样调用一次。
+3. 新增 `pnpm run ops release sign-windows-updater`，替代 `tauri bundle` 内置签名与 nightly 的单独重签。
 4. 上传与清单脚本不变（§7.1 保持文件名）。
 5. 迁移期双轨：nightly 先切换，stable / beta 继续 NSIS；artifact 名不变，因此回退只需恢复 workflow 步骤。stable 切换后删除 `templates/installer.nsi`、`nsis-sidebar.bmp` 与 `tauri.conf.json` 中的 `nsis` 配置。
 

@@ -24,7 +24,7 @@ pub struct ProxyState {
     pub pac_url: String,
 }
 
-/// Only an exact endpoint or a numeric port wildcard grants ownership. In a
+/// Only an exact endpoint grants ownership. In a
 /// protocol-specific proxy list every endpoint must be owned before disabling it.
 pub fn proxy_matches(server: &str, patterns: &[String]) -> bool {
     !server.is_empty()
@@ -33,15 +33,9 @@ pub fn proxy_matches(server: &str, patterns: &[String]) -> bool {
                 .trim()
                 .split_once('=')
                 .map_or(entry.trim(), |(_, v)| v.trim());
-            patterns.iter().any(|pattern| {
-                if let Some(host) = pattern.strip_suffix(":*") {
-                    endpoint.rsplit_once(':').is_some_and(|(h, port)| {
-                        h.eq_ignore_ascii_case(host) && port.parse::<u16>().is_ok_and(|p| p != 0)
-                    })
-                } else {
-                    endpoint.eq_ignore_ascii_case(pattern)
-                }
-            })
+            patterns
+                .iter()
+                .any(|p| !p.contains('*') && endpoint.eq_ignore_ascii_case(p))
         })
 }
 
@@ -69,15 +63,8 @@ pub fn protocol_owned(
     hive: Hive,
     path: &str,
     executable: &Path,
-    identifier: &str,
+    _identifier: &str,
 ) -> io::Result<bool> {
-    if registry
-        .read_key(hive, path)?
-        .and_then(|k| k.get("").cloned())
-        == Some(Value::String(format!("URL:{identifier}")))
-    {
-        return Ok(true);
-    }
     let Some(Value::String(command)) = registry
         .read_key(hive, &format!(r"{path}\shell\open\command"))?
         .and_then(|k| k.get("").cloned())
@@ -118,21 +105,19 @@ pub enum Task {
         executable: PathBuf,
         data_dir: PathBuf,
     },
-    RemoveValue {
+    RemoveUserPath {
+        directory: PathBuf,
+    },
+    RemoveAutorun {
         hive: Hive,
-        key: String,
         value: String,
+        executable: PathBuf,
     },
     RemoveProtocol {
         hive: Hive,
         key: String,
         executable: PathBuf,
         identifier: String,
-    },
-    /// Ownership was established before uninstall removed the executable.
-    RemoveOwnedProtocol {
-        hive: Hive,
-        key: String,
     },
     ResetProxy(SystemProxyOptions),
     RemoveUserData {
@@ -146,10 +131,7 @@ impl Task {
     pub fn label(&self) -> String {
         match self {
             Self::RemoveService { name, .. } => name.clone(),
-            Self::RemoveValue { key, value, .. } => {
-                format!("HKLM\\{}: {value}", key.rsplit('\\').next().unwrap_or(key))
-            }
-            Self::RemoveProtocol { key, .. } | Self::RemoveOwnedProtocol { key, .. } => {
+            Self::RemoveProtocol { key, .. } => {
                 format!("HKLM\\{key}")
             }
             _ => format!("{self:?}"),
@@ -161,11 +143,7 @@ impl Task {
             self,
             Self::InstallVcRuntime { .. }
                 | Self::RemoveService { .. }
-                | Self::RemoveValue {
-                    hive: Hive::LocalMachine | Hive::LocalMachine32,
-                    ..
-                }
-                | Self::RemoveOwnedProtocol {
+                | Self::RemoveAutorun {
                     hive: Hive::LocalMachine | Hive::LocalMachine32,
                     ..
                 }
@@ -230,6 +208,9 @@ pub trait State: Registry {
     ) -> io::Result<String>;
     fn proxy(&mut self) -> io::Result<ProxyState>;
     fn set_proxy_flags(&mut self, flags: u32) -> io::Result<()>;
+    fn storage_locations(&mut self, _template: &str) -> io::Result<Vec<String>> {
+        Ok(vec![])
+    }
     fn remove_data(&mut self, template: &str) -> io::Result<()>;
 }
 pub fn pending(task: &Task, state: &mut dyn State) -> io::Result<bool> {
@@ -241,9 +222,14 @@ pub fn pending(task: &Task, state: &mut dyn State) -> io::Result<bool> {
         } => Ok(state.service_exists(name)?
             || state.exists(executable)?
             || state.exists(data_dir)?),
-        Task::RemoveValue { hive, key, value } => Ok(state
-            .read_key(*hive, key)?
-            .is_some_and(|k| k.keys().any(|k| k.eq_ignore_ascii_case(value)))),
+        Task::RemoveAutorun {
+            hive,
+            value,
+            executable,
+        } => Ok(state
+            .read_key(*hive, RUN)?
+            .and_then(|k| crate::detect::string(&k, value))
+            .is_some_and(|v| crate::integration::run_owned(&v, executable))),
         Task::RemoveProtocol {
             hive,
             key,
@@ -265,7 +251,21 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
             executable,
             data_dir,
         } => return state.remove_service(name, executable, data_dir),
-        Task::RemoveValue { hive, key, value } => state.remove_value(*hive, key, value)?,
+        Task::RemoveUserPath { directory } => {
+            crate::integration::remove_user_path(state, &directory.to_string_lossy())?
+        }
+        Task::RemoveAutorun { hive, value, .. } => {
+            if !pending(task, state)? {
+                return Ok("preserved: not owned".into());
+            }
+            let (approved_hive, approved) = if *hive == Hive::LocalMachine32 {
+                (Hive::LocalMachine, APPROVED32)
+            } else {
+                (*hive, APPROVED)
+            };
+            state.remove_value(approved_hive, approved, value)?;
+            state.remove_value(*hive, RUN, value)?;
+        }
         Task::RemoveProtocol {
             hive,
             key,
@@ -277,7 +277,7 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
             }
             state.remove_tree(*hive, key)?;
         }
-        Task::RemoveOwnedProtocol { hive, key } => state.remove_tree(*hive, key)?,
+
         Task::ResetProxy(options) => {
             let before = state.proxy()?;
             if let Some(flags) = reset_flags(&before, options) {
@@ -301,8 +301,14 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
                     )),
                     Err(e) => errors.push(e.to_string()),
                 }
-                if let Err(e) = state.remove_tree(Hive::CurrentUser, &pointer.key) {
+                if let Err(e) = state.remove_value(Hive::CurrentUser, &pointer.key, &pointer.value)
+                {
                     errors.push(e.to_string());
+                }
+            }
+            for dir in dirs {
+                for target in state.storage_locations(dir)? {
+                    notes.push(format!("storage-location.yaml: preserved {target}"));
                 }
             }
             for dir in dirs {
@@ -310,8 +316,10 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
                     errors.push(format!("{dir}: {e}"));
                 }
             }
-            if let Err(e) = state.remove_tree(Hive::CurrentUser, preferences) {
-                errors.push(e.to_string());
+            for field in ["", "Installer Language"] {
+                if let Err(e) = state.remove_value(Hive::CurrentUser, preferences, field) {
+                    errors.push(e.to_string());
+                }
             }
             if !errors.is_empty() {
                 return Err(io::Error::other(format!(
@@ -363,18 +371,16 @@ pub fn integration_tasks(
 ) -> Vec<Task> {
     let mut tasks = vec![];
     if let Some(value) = run_value {
-        for (hive, key) in if machine {
-            [
-                (Hive::LocalMachine32, RUN),
-                (Hive::LocalMachine, APPROVED32),
-            ]
+        let hives: &[Hive] = if machine {
+            &[Hive::LocalMachine, Hive::LocalMachine32]
         } else {
-            [(Hive::CurrentUser, RUN), (Hive::CurrentUser, APPROVED)]
-        } {
-            tasks.push(Task::RemoveValue {
+            &[Hive::CurrentUser]
+        };
+        for &hive in hives {
+            tasks.push(Task::RemoveAutorun {
                 hive,
-                key: key.into(),
                 value: value.into(),
+                executable: executable.into(),
             });
         }
     }
@@ -389,6 +395,35 @@ pub fn integration_tasks(
             executable: executable.into(),
             identifier: identifier.into(),
         });
+    }
+    // Obtain short aliases while the executable still exists. The broker
+    // rechecks the current command against each exact spelling after commit.
+    #[cfg(windows)]
+    if !protocols.is_empty()
+        && let Some(alias) = crate::windows::short_image(executable)
+    {
+        let aliases = tasks
+            .iter()
+            .filter_map(|t| {
+                if let Task::RemoveProtocol {
+                    hive,
+                    key,
+                    identifier,
+                    ..
+                } = t
+                {
+                    Some(Task::RemoveProtocol {
+                        hive: *hive,
+                        key: key.clone(),
+                        executable: alias.clone(),
+                        identifier: identifier.clone(),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        tasks.extend(aliases);
     }
     tasks
 }

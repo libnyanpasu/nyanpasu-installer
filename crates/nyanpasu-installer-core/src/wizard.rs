@@ -68,7 +68,7 @@ pub enum Action {
     SetInstallDir,
     ChooseMaintenance,
     ShowLicense,
-    SetDesktopShortcut,
+    SetOption,
     SetRemoveData,
     SetLaunchAfter,
     SetLanguage,
@@ -161,9 +161,9 @@ impl Wizard {
             } else {
                 Maintenance::Overwrite
             },
-            desktop_shortcut: !args.update && !args.no_shortcuts,
-            remove_data: workflow == Workflow::Uninstall && args.delete_app_data,
-            launch_after: if args.ui == UiMode::Interactive {
+            options: crate::options::defaults(&args, existing.is_some(), Some(&manifest.plugins)),
+            remove_data: !args.update && workflow == Workflow::Uninstall && args.delete_app_data,
+            launch_after: if args.ui == UiMode::Interactive && !args.update {
                 true
             } else {
                 args.relaunch
@@ -204,13 +204,8 @@ impl Wizard {
             unwritable: false,
         };
         if wizard.downgrade_denied() {
-            if wizard.args.ui == UiMode::Interactive {
-                // As in the NSIS template: a refused downgrade may still uninstall first.
-                wizard.choices.maintenance = Maintenance::UninstallFirst;
-            } else {
-                wizard.screen = Screen::Failed;
-                wizard.failure = Some(FailureKind::DowngradeDenied);
-            }
+            wizard.screen = Screen::Failed;
+            wizard.failure = Some(FailureKind::DowngradeDenied);
         }
         Ok(wizard)
     }
@@ -253,9 +248,7 @@ impl Wizard {
                         w.choose_maintenance(w.choices.maintenance).is_ok()
                     }
                     Action::ShowLicense => w.show_license().is_ok(),
-                    Action::SetDesktopShortcut => {
-                        w.set_desktop_shortcut(w.choices.desktop_shortcut).is_ok()
-                    }
+                    Action::SetOption => w.set_option(crate::options::DESKTOP, true).is_ok(),
                     Action::SetRemoveData => w.set_remove_data(w.choices.remove_data).is_ok(),
                     Action::SetLaunchAfter => w.set_launch_after(w.choices.launch_after).is_ok(),
                     Action::SetLanguage => w.set_language(w.choices.language.clone()).is_ok(),
@@ -274,6 +267,27 @@ impl Wizard {
         self.running = false;
         self.failure = Some(failure);
         self.screen = Screen::Failed;
+    }
+    pub fn probe_options(
+        &mut self,
+        registry: &mut dyn crate::detect::Registry,
+        shell: &mut dyn crate::integration::Shell,
+    ) -> std::io::Result<()> {
+        if self.args.elevated.is_none()
+            && self.workflow == Workflow::Setup
+            && let Some(old) = &self.existing
+        {
+            for hook in crate::integration::hooks() {
+                hook.probe_defaults(
+                    old,
+                    &self.manifest,
+                    registry,
+                    shell,
+                    &mut self.choices.options,
+                )?;
+            }
+        }
+        Ok(())
     }
     /// Current screen.
     pub fn screen(&self) -> Screen {
@@ -334,7 +348,7 @@ impl Wizard {
     }
 
     fn downgrade_denied(&self) -> bool {
-        self.choices.maintenance == Maintenance::Overwrite && !self.overwrite_allowed()
+        self.choices.maintenance != Maintenance::Uninstall && !self.overwrite_allowed()
     }
 
     /// Welcome's customize action.
@@ -460,10 +474,18 @@ impl Wizard {
     pub fn directory_unwritable(&self) -> bool {
         self.unwritable
     }
-    /// Desktop shortcut choice is collected before execution.
-    pub fn set_desktop_shortcut(&mut self, enabled: bool) -> Result<(), Error> {
-        self.ensure(Action::SetDesktopShortcut, self.screen == Screen::Options)?;
-        self.choices.desktop_shortcut = enabled;
+    pub fn set_option(&mut self, id: &str, enabled: bool) -> Result<(), Error> {
+        self.ensure(
+            Action::SetOption,
+            self.screen == Screen::Options && self.choices.options.contains_key(id),
+        )?;
+        self.choices.options.insert(
+            id.into(),
+            crate::options::OptionState {
+                checked: enabled,
+                preserve: false,
+            },
+        );
         Ok(())
     }
     /// Uninstall data deletion is always opt-in.
@@ -568,6 +590,9 @@ mod tests {
             has_license: true,
             files: vec![],
             plugins: PluginOptions {
+                preserve_running: vec![],
+                license_name: None,
+                cli_path: false,
                 graceful: vec![],
                 graceful_timeout_ms: 10000,
                 system_proxy: Default::default(),
@@ -640,7 +665,7 @@ mod tests {
                     Action::SelectScope | Action::SetInstallDir => screen == Screen::Options,
                     Action::ChooseMaintenance => screen == Screen::Maintenance,
                     Action::ShowLicense => matches!(screen, Screen::Welcome | Screen::Options),
-                    Action::SetDesktopShortcut => screen == Screen::Options,
+                    Action::SetOption => screen == Screen::Options,
                     Action::SetLaunchAfter => {
                         matches!(screen, Screen::Options | Screen::Finished)
                     }
@@ -659,7 +684,7 @@ mod tests {
                         .choose_maintenance(Maintenance::UninstallFirst)
                         .is_ok(),
                     Action::ShowLicense => wizard.show_license().is_ok(),
-                    Action::SetDesktopShortcut => wizard.set_desktop_shortcut(true).is_ok(),
+                    Action::SetOption => wizard.set_option(crate::options::DESKTOP, true).is_ok(),
                     Action::SetRemoveData => wizard.set_remove_data(true).is_ok(),
                     Action::SetLaunchAfter => wizard.set_launch_after(true).is_ok(),
                     Action::SetLanguage => wizard.set_language("en".into()).is_ok(),

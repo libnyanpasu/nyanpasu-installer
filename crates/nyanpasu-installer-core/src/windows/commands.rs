@@ -254,7 +254,19 @@ impl Commands for WindowsCommands {
     ) -> io::Result<()> {
         spawn_unelevated(executable, raw_arguments, directory).map(|_| ())
     }
+    fn authorize_cleanup(
+        &mut self,
+        tasks: Vec<crate::system_state::Task>,
+    ) -> io::Result<Box<dyn crate::plugins::AuthorizedCleanup>> {
+        super::system_state::authorize(tasks)
+    }
     fn task_pending(&mut self, task: &crate::system_state::Task) -> io::Result<bool> {
+        if let crate::system_state::Task::RemoveService {
+            name, executable, ..
+        } = task
+        {
+            return super::system_state::owns_service(name, executable);
+        }
         crate::system_state::pending(task, &mut super::system_state::WindowsState)
     }
     fn tasks(

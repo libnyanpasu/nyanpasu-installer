@@ -9,16 +9,36 @@ use crate::{EntryKind, InstallManifest, InstallerOptions, manifest};
 pub const INSTALL_RECORD_NAME: &str = "install-manifest.json";
 
 /// Record layout is independent of the payload locator version.
-pub const RECORD_VERSION: u16 = 2;
+pub const RECORD_VERSION: u16 = 3;
 
 /// Actual installed scope (unlike the bundle's allowed scopes).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, strum::EnumIter)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    strum::EnumIter,
+    strum::Display,
+)]
 pub enum Scope {
     #[default]
     CurrentUser,
     AllUsers,
 }
 
+/// Never infer ownership from the CLI preference alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Receipts {
+    pub cli_in_path: Option<bool>,
+    pub path_owned: bool,
+    pub path_observed: bool,
+    pub autostart_owned: bool,
+}
 /// Files owned by one installation; unrecorded user files must survive uninstall.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallRecord {
@@ -40,6 +60,16 @@ pub struct InstallRecord {
     pub installer: InstallerOptions,
     /// Installed file paths relative to the install directory.
     pub installed_paths: Vec<String>,
+    #[serde(default)]
+    pub fixed_webview: Option<bool>,
+    #[serde(default)]
+    pub instance: String,
+    #[serde(default)]
+    pub hashes: std::collections::BTreeMap<String, [u8; 32]>,
+    #[serde(default)]
+    pub receipts: Receipts,
+    #[serde(default)]
+    pub extensions: Vec<serde_json::Value>,
 }
 
 /// Consumer-supplied file names for NSIS takeover; no filesystem access here.
@@ -80,6 +110,16 @@ impl InstallRecord {
             manufacturer: manifest.manufacturer.clone(),
             main_binary_name: manifest.main_binary_name.clone(),
             scope,
+            fixed_webview: Some(manifest.webview2 == crate::WebView2Mode::Fixed),
+            instance: String::new(),
+            hashes: manifest
+                .entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::InstalledFile)
+                .map(|e| (e.path.clone(), e.sha256))
+                .collect(),
+            receipts: Default::default(),
+            extensions: vec![],
             installer: manifest.installer.clone(),
             installed_paths: manifest
                 .entries
@@ -94,7 +134,7 @@ impl InstallRecord {
 
     /// Reject unknown versions and unsafe or ambiguous Windows paths.
     pub fn validate(&self) -> Result<(), Error> {
-        if self.format_version != RECORD_VERSION {
+        if !(2..=RECORD_VERSION).contains(&self.format_version) {
             return Err(Error::ReadVersion {
                 version: self.format_version,
             });

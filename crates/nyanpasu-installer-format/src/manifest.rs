@@ -42,6 +42,8 @@ pub enum InstallMode {
 )]
 #[serde(rename_all = "camelCase")]
 #[repr(u8)]
+#[derive(strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub enum WebView2Mode {
     /// Auxiliary bootstrapper included in the payload.
     Embed = 0,
@@ -49,6 +51,7 @@ pub enum WebView2Mode {
     Download = 1,
     /// Runtime files installed under `WebView2/`.
     Fixed = 2,
+    None = 3,
 }
 
 /// Determines whether an entry belongs in the install record.
@@ -94,6 +97,10 @@ pub struct InstallerOptions {
 pub struct IntegrationOptions {
     /// Autorun value name, independent of the display name.
     pub run_value: Option<String>,
+    #[serde(default)]
+    pub license_name: Option<String>,
+    #[serde(default)]
+    pub cli_path: bool,
     /// URL scheme names owned by the application.
     #[serde(default)]
     pub protocols: Vec<String>,
@@ -103,7 +110,7 @@ pub struct IntegrationOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SystemProxyOptions {
-    /// Exact servers or a trailing `:*` wildcard for a numeric port.
+    /// Exact servers only. Wildcards do not prove ownership.
     #[serde(default)]
     pub servers: Vec<String>,
     /// Explicit opt-in ownership of remote PAC URLs.
@@ -129,6 +136,8 @@ pub struct ProcessOptions {
     /// Processes receiving the session-end handshake before forced shutdown.
     #[serde(default)]
     pub graceful: Vec<String>,
+    #[serde(default)]
+    pub preserve_running: Vec<String>,
     #[serde(default = "graceful_timeout")]
     pub graceful_timeout_ms: u64,
 }
@@ -140,6 +149,7 @@ impl Default for ProcessOptions {
         Self {
             names: vec![],
             graceful: vec![],
+            preserve_running: vec![],
             graceful_timeout_ms: graceful_timeout(),
         }
     }

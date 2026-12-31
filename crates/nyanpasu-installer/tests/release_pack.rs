@@ -78,7 +78,7 @@ fn main() { std::hint::black_box(&MARKER); }
         "bundle":{"publisher":"Nyanpasu Card C Tests","icon":["test.ico"],"licenseFile":"license.txt","shortDescription":"Throwaway installer smoke test", "windows":{"nsis":{"installMode":"currentUser"},"webviewInstallMode":{"type":"fixedRuntime","path":"WebView2"}}}
     })).unwrap()).unwrap();
     let output = pack(&PackArgs {
-        tauri_config: root.join("tauri.conf.json"),
+        tauri_config: Some(root.join("tauri.conf.json")),
         config: vec![],
         installer_config: root.join("installer.toml"),
         target: "x86_64-pc-windows-msvc".into(),

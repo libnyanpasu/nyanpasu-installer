@@ -47,7 +47,7 @@ and `cfg(windows)` adapters. The Slint frontend consumes `InstallerClient` and
 ## Frontend operations and render contract
 
 The facade exposes `customize`, `quick_install`, `next`, `back`, `show_license`,
-`select_scope`, `set_install_dir`, `choose_maintenance`, `set_desktop_shortcut`,
+`select_scope`, `set_install_dir`, `choose_maintenance`, `set_option`,
 `set_remove_data`, `set_launch_after`, `set_language`, `start`, `answer`, `cancel`,
 and `finish`. Calls acknowledge policy changes; engine work stays on a separate
 thread. Rejected actions return a typed `session::Error` and do not start effects.
@@ -81,7 +81,7 @@ errors remain diagnostic strings. The log appends to
 
 - License is a viewer, not a gate. `show_license` is available on Welcome/Options;
   Back returns to the actual origin. Installing implies acceptance. Card C should
-  display “By installing, you agree to the GNU GPL v3.0 license”. No acceptance
+  display the localized license notice with the configured license name. No acceptance
   boolean survives in choices or elevated continuation.
 - Only `/UPDATE` sets update mode. An interactive upgrade is an ordinary install
   and restores/creates shortcuts. Options/quick-install determine desktop creation
@@ -94,9 +94,10 @@ errors remain diagnostic strings. The log appends to
   Existing installations retain their original scope; moving scopes is not migration.
 - Languages map to NSIS numeric IDs (1033, 1041, 1042, 1049, 2052, 1028). Unknown
   input maps to English/1033, including private continuations and system defaults.
-- Record version is **2**, carrying complete product identity, actual scope, all
-  InstallerOptions, and installed paths. Payload/locator version is **4**
-  because VC++ requirements and source change the postcard header. Earlier/unknown layouts
+- Record version **3** carries product identity, scope, installed paths, file
+  hashes, fixed-runtime variant, integration receipts and an extensions array.
+  Version 2 records are accepted without claiming ownership of an existing PATH.
+  The locator and postcard payload use version **6**. Earlier/unknown layouts
   are rejected. Corrupt existing records warn and use the current known NSIS file
   set plus old main binary and uninstall.exe. That shared helper lives in format.
   Corrupt records use a distinct KnownFiles takeover mode, so uninstall-first
@@ -104,10 +105,10 @@ errors remain diagnostic strings. The log appends to
   Files from historical configurations that are no longer known remain untouched.
 - GracefulStop sends the bounded session-end handshake before StopCoreViaService
   and StopProcesses. Updates let the app restore its own proxy.
-- BeforeUninstall detects privileged work and dispatches one typed batch through
-  the same stub with `runas`. No PowerShell service helper remains. SCM reconciles
-  service removal even if the executable is missing. Cancellation prompts only in
-  interactive mode; passive/silent uninstall warns and continues.
+- BeforeUninstall obtains authorization for privileged cleanup. A waiting
+  broker receives its go-ahead after the file commit. Declining authorization
+  stops removal. The ARP entry, uninstall record and stub survive a failed
+  cleanup so that running the uninstaller again can finish removal.
 - User proxy, integration and data cleanup runs through the user-task mode when an
   unelevated Explorer token exists; UAC-off desktops run it locally. Proxy and URL
   protocol ownership is checked immediately before mutation. AppDir targets are
@@ -117,7 +118,7 @@ errors remain diagnostic strings. The log appends to
 - Plugins' Context exposes effect ports/events/prompts only. Payload and record
   encoding remain engine/transaction concerns. AppHook remains protocol only.
 - The bounded main-process wait is five seconds. Restart Manager sees installed
-  directory files (excluding work/lock files), then configured names are checked.
+  directory files (excluding work/lock files and `preserve-running` images), then configured names are checked.
   CurrentUser filters to the current session; the installer itself is always excluded.
 - Unpinning is deliberately skipped: current Windows does not provide a supported
   equivalent of the NSIS shell verb. Verified owned .lnk files are still removed.
@@ -156,8 +157,9 @@ an explicit recovery error and retain evidence; proceeding would risk deleting t
 only old copy. Permission-denied recovery can be deferred until AllUsers elevation;
 CurrentUser gets the unwritable-location UI. A successful file restoration with
 cleanup failure is marked recovered so it cannot undo a newer install on a later run.
-Registry/link rollback covers ordinary failures and cancellation; the persistent
-crash journal covers files. Explicit uninstall-first is a separate committed
+The scoped registry key beside the product preferences holds the serialized
+`HookJournal`. Recovery replays registry values and links in reverse order
+before rolling back files. Both use the same commit marker. Explicit uninstall-first is a separate committed
 operation; a failed later install cannot undo a successful legacy NSIS uninstall.
 
 The port rejects reparse traversal. Installed names use format's `validate_paths`

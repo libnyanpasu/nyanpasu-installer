@@ -17,7 +17,8 @@ use snafu::{ResultExt, Snafu};
 
 /// What a file is, so one signer can treat them differently, for example with
 /// a separate signing policy for the setup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub enum Role {
     /// The application's main executable.
     App,
@@ -34,13 +35,7 @@ pub enum Role {
 impl Role {
     /// The name `{role}`, `NYANPASU_SIGN_ROLE` and `{list}` lines use.
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::App => "app",
-            Self::Sidecar => "sidecar",
-            Self::Resource => "resource",
-            Self::Uninstaller => "uninstaller",
-            Self::Setup => "setup",
-        }
+        self.into()
     }
 }
 

@@ -87,6 +87,23 @@ fn registry_values_round_trip_and_removal_in_throwaway_hkcu_key() {
         registry.read_key(Hive::CurrentUser, &path).unwrap(),
         Some(values)
     );
+    let expandable = Value::Raw {
+        kind: 2,
+        bytes: "%USERPROFILE%\\測試\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    };
+    registry
+        .set_value(Hive::CurrentUser, &path, "Path", &expandable)
+        .unwrap();
+    assert_eq!(
+        registry
+            .read_key(Hive::CurrentUser, &path)
+            .unwrap()
+            .unwrap()["Path"],
+        expandable
+    );
     registry
         .remove_value(Hive::CurrentUser, &path, "Count")
         .unwrap();
@@ -264,10 +281,47 @@ fn terminated_processes_have_released_their_files_on_return() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    WindowsProcesses
+    WindowsProcesses::default()
         .terminate(&[name], Scope::CurrentUser)
         .unwrap();
     // Exited, so its image is no longer mapped and can go at once.
     assert!(child.try_wait().unwrap().is_some());
     std::fs::remove_file(&copy).unwrap();
+}
+
+#[test]
+fn preserved_process_survives_same_volume_swap_and_rollback() {
+    use nyanpasu_installer_core::{plugins::Processes, windows::WindowsProcesses};
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("nyanpasu-cli-test-{}.exe", std::process::id());
+    let target = dir.path().join(&name);
+    let system = std::env::var_os("SystemRoot").unwrap();
+    std::fs::copy(Path::new(&system).join("System32/PING.EXE"), &target).unwrap();
+    let mut child = std::process::Command::new(&target)
+        .args(["-n", "20", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut processes = WindowsProcesses::default();
+    processes.preserve_running(&[name.to_uppercase()]);
+    let mut fs = WindowsFs::default();
+    let work = fs.work_dir(dir.path()).unwrap();
+    let backup = work.join("old.exe");
+    let staged = work.join("staged.exe");
+    std::fs::write(&staged, b"new image").unwrap();
+    assert!(
+        processes
+            .locking(dir.path(), Scope::CurrentUser)
+            .unwrap()
+            .is_empty()
+    );
+    fs.rename(&target, &backup).unwrap();
+    fs.rename(&staged, &target).unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    assert_eq!(std::fs::read(&target).unwrap(), b"new image");
+    fs.remove_file(&target).unwrap();
+    fs.rename(&backup, &target).unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    child.kill().unwrap();
+    child.wait().unwrap();
 }

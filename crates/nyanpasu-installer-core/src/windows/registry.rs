@@ -84,6 +84,52 @@ impl WindowsRegistry {
     }
 }
 impl Registry for WindowsRegistry {
+    fn notify_environment(&mut self) {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::*,
+        };
+        let text = wide("Environment");
+        unsafe {
+            let _ = SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                WPARAM(0),
+                LPARAM(text.as_ptr() as isize),
+                SMTO_ABORTIFHUNG,
+                2000,
+                None,
+            );
+        }
+    }
+    fn set_value(&mut self, hive: Hive, path: &str, name: &str, value: &Value) -> io::Result<()> {
+        let (root, view) = root(hive);
+        let mut key = HKEY::default();
+        win(unsafe {
+            RegCreateKeyExW(
+                root,
+                pc(&wide(path)),
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE | KEY_QUERY_VALUE | view,
+                None,
+                &mut key,
+                None,
+            )
+        })?;
+        let key = OwnedKey(key);
+        let (kind, bytes) = match value {
+            Value::String(v) => (
+                REG_SZ,
+                wide(v).into_iter().flat_map(u16::to_le_bytes).collect(),
+            ),
+            Value::Dword(v) => (REG_DWORD, v.to_le_bytes().to_vec()),
+            Value::Raw { kind, bytes } => (REG_VALUE_TYPE(*kind), bytes.clone()),
+        };
+        win(unsafe { RegSetValueExW(key.0, pc(&wide(name)), None, kind, Some(&bytes)) })?;
+        win(unsafe { RegFlushKey(key.0) })
+    }
     fn read_key(&mut self, hive: Hive, path: &str) -> io::Result<Option<Key>> {
         let Some(key) = open(hive, path, KEY_READ)? else {
             return Ok(None);

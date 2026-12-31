@@ -34,6 +34,10 @@ export component UninstallPage inherits Rectangle {
             foreground: Palette.foreground;
             text: @tr("Deleted data cannot be recovered. Leave this unchecked to keep it for a later reinstall.");
         }
+        Dim {
+            foreground: Palette.foreground;
+            text: @tr("Folders relocated using storage-location.yaml will be kept.");
+        }
     }
 }
 

@@ -151,6 +151,19 @@ pub(crate) fn run() -> Result<i32, Error> {
         }
         payload = Box::new(stream);
         let requested = args.elevated.as_ref().map(|c| c.scope).or(args.scope);
+        for scope in [Scope::CurrentUser, Scope::AllUsers] {
+            if requested.is_none_or(|s| s == scope) {
+                nyanpasu_installer_core::integration::recover_pending(
+                    &manifest.product,
+                    scope,
+                    &mut registry,
+                    &mut WindowsShell::default(),
+                    &mut WindowsFs::default(),
+                    &mut initial,
+                )
+                .context(DefaultsSnafu)?;
+            }
+        }
         let detected = detect::detect(
             &mut registry,
             &mut WindowsFs::default(),
@@ -158,6 +171,7 @@ pub(crate) fn run() -> Result<i32, Error> {
             &mut initial,
         );
         let mut candidates = vec![];
+        let mut excluded = vec![];
         let mut failure = None;
         for (scope, result) in detected {
             match result {
@@ -167,7 +181,8 @@ pub(crate) fn run() -> Result<i32, Error> {
                 {
                     candidates.push(install)
                 }
-                Ok(_) => {}
+                Ok(Some(other)) => excluded.push(other.directory),
+                Ok(None) => {}
                 Err(source) => {
                     initial.emit(Event::Warning {
                         phase: Phase::Init,
@@ -180,12 +195,65 @@ pub(crate) fn run() -> Result<i32, Error> {
                 }
             }
         }
-        // Scope iteration prefers CurrentUser; an explicit scope never adopts another hive.
-        existing = candidates.into_iter().next();
-        if existing.is_none()
-            && let Some(error) = failure
-        {
+        if let Some(error) = failure {
             return Err(error);
+        }
+        if candidates.is_empty() && !excluded.is_empty() {
+            return Err(Error::Defaults {
+                source: io::Error::other("existing installation belongs to another scope"),
+            });
+        }
+        let parent = args
+            .update
+            .then(|| nyanpasu_installer_core::windows::parent_image().ok())
+            .flatten();
+        let hint = args
+            .elevated
+            .as_ref()
+            .map(|c| c.directory.as_path())
+            .or(args.directory.as_deref())
+            .or_else(|| {
+                let image = parent.as_ref()?;
+                let file = image.file_name()?.to_str()?;
+                (candidates.len() > 1
+                    || candidates
+                        .iter()
+                        .any(|e| e.main_binary.eq_ignore_ascii_case(file)))
+                .then(|| image.parent())
+                .flatten()
+            });
+        let hint = if candidates.is_empty() && !args.update {
+            None
+        } else {
+            hint
+        };
+        existing =
+            detect::select_instance(&mut WindowsFs::default(), candidates, args.update, hint)
+                .context(DefaultsSnafu)?;
+        if let Some(old) = &existing {
+            let fixed = match &old.kind {
+                nyanpasu_installer_core::model::InstallKind::Recorded(record) => {
+                    record.fixed_webview
+                }
+                _ => None,
+            };
+            let fixed = match fixed {
+                Some(fixed) => fixed,
+                None => old
+                    .directory
+                    .join("WebView2")
+                    .try_exists()
+                    .context(DefaultsSnafu)?,
+            };
+            if fixed
+                != (manifest.plugins.webview == nyanpasu_installer_core::model::WebViewMode::Fixed)
+            {
+                return Err(Error::Defaults {
+                    source: io::Error::other(
+                        "existing installation has a different WebView2 variant",
+                    ),
+                });
+            }
         }
         workflow = Workflow::Setup;
     } else {
@@ -216,6 +284,15 @@ pub(crate) fn run() -> Result<i32, Error> {
         {
             return Err(Error::ParentTimeout { pid });
         }
+        nyanpasu_installer_core::integration::recover_pending(
+            &spec.product,
+            spec.scope,
+            &mut registry,
+            &mut WindowsShell::default(),
+            &mut WindowsFs::default(),
+            &mut initial,
+        )
+        .context(DefaultsSnafu)?;
         manifest = spec.manifest();
         existing = Some(spec.existing(original));
         workflow = Workflow::Uninstall;
@@ -247,14 +324,18 @@ pub(crate) fn run() -> Result<i32, Error> {
         }
     }
     let mode = args.ui;
-    let wizard = Wizard::new(args, existing, manifest, defaults, workflow).context(WizardSnafu)?;
+    let mut wizard =
+        Wizard::new(args, existing, manifest, defaults, workflow).context(WizardSnafu)?;
+    wizard
+        .probe_options(&mut registry, &mut WindowsShell::default())
+        .context(DefaultsSnafu)?;
     let ports = Ports {
         initial_events: initial.0,
         license_text,
         fs: Box::new(WindowsFs::default()),
         registry: Box::new(registry),
         shell: Box::new(WindowsShell::default()),
-        processes: Box::new(WindowsProcesses),
+        processes: Box::new(WindowsProcesses::default()),
         commands: Box::new(WindowsCommands),
         folders: Box::new(KnownFolders),
         webview: Box::new(WindowsWebView::new(auxiliary)),

@@ -332,7 +332,20 @@ fn uninstall_record_rejects_unknown_versions_and_unsafe_integration_identity() {
         decoded.scope,
         nyanpasu_installer_format::record::Scope::AllUsers
     );
-    for version in [0, 1, 3, u16::MAX] {
+    let mut old = serde_json::to_value(&record).unwrap();
+    old["format_version"] = serde_json::json!(2);
+    for field in [
+        "fixed_webview",
+        "instance",
+        "receipts",
+        "hashes",
+        "extensions",
+    ] {
+        old.as_object_mut().unwrap().remove(field);
+    }
+    let old = InstallRecord::from_json(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(old.extensions.is_empty() && !old.receipts.path_owned);
+    for version in [0, 1, 4, u16::MAX] {
         let mut record = record.clone();
         record.format_version = version;
         assert!(InstallRecord::from_json(&serde_json::to_vec(&record).unwrap()).is_err());

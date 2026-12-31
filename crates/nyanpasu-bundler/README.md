@@ -5,7 +5,29 @@ bundler supports both Windows MSVC targets and also runs on Linux. It never
 executes the app, stub, bootstrapper or sidecars. Only the explicitly configured
 executable-signing command runs. Updater signing remains an external release step.
 
-All packaging inputs are copied to private staging. The bundler patches every
+Use `--from-tauri tauri.conf.json` (legacy alias `--tauri-config`) to project
+Tauri inputs into `PackageManifest`. Without that option the bundler reads
+`[package]` from `--installer-config`. A plain Windows executable needs no
+bundle marker. Pass `--webview2 none` when it has no browser dependency.
+
+```toml
+[package]
+product-name = "Example"
+version = "1.0.0"
+identifier = "org.example.app"
+manufacturer = "Example"
+executable = "Example.exe"
+icon = "icons/icon.ico"
+install-mode = "both"
+```
+
+The default `--vc-redist auto` uses download for standard packages and embeds
+`<app-dir>/vc_redist.<arch>.exe` for fixed WebView2. Override it with
+`download`, `embed` or `embed=<file>`. The PE dependency scan determines whether
+a redistributable is needed. Both sources require Microsoft Authenticode
+verification at install time, including inside the elevated helper.
+
+All packaging inputs are copied to private staging. In Tauri mode the bundler patches every
 Tauri `UNK` marker in the main copy (accepting already patched `NSS` release inputs), signs sidecars then main, signs the bare stub
 as `uninstall.exe`, hashes and compresses those signed files, rewrites setup PE
 resources, appends and patches the payload, signs setup, then optionally writes

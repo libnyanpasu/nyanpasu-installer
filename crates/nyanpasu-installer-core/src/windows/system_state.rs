@@ -28,6 +28,18 @@ use windows::{
 
 pub struct WindowsState;
 impl Registry for WindowsState {
+    fn notify_environment(&mut self) {
+        WindowsRegistry.notify_environment()
+    }
+    fn set_value(
+        &mut self,
+        hive: Hive,
+        path: &str,
+        name: &str,
+        value: &crate::detect::Value,
+    ) -> io::Result<()> {
+        WindowsRegistry.set_value(hive, path, name, value)
+    }
     fn read_key(&mut self, hive: Hive, path: &str) -> io::Result<Option<Key>> {
         WindowsRegistry.read_key(hive, path)
     }
@@ -60,6 +72,28 @@ fn open_service(name: &str, access: u32) -> io::Result<Option<ServiceHandle>> {
             Err(e) if e.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Ok(None),
             Err(e) => Err(io::Error::other(e)),
         }
+    }
+}
+pub(super) fn owns_service(name: &str, executable: &Path) -> io::Result<bool> {
+    let Some(svc) = open_service(name, SERVICE_QUERY_CONFIG)? else {
+        return Ok(false);
+    };
+    let mut needed = 0;
+    let mut buffer = vec![0usize; 1024];
+    let data = buffer.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+    unsafe {
+        QueryServiceConfigW(
+            svc.0,
+            Some(data),
+            std::mem::size_of_val(buffer.as_slice()) as u32,
+            &mut needed,
+        )
+        .map_err(io::Error::other)?;
+        let command = (*data)
+            .lpBinaryPathName
+            .to_string()
+            .map_err(io::Error::other)?;
+        Ok(crate::integration::run_owned(&command, executable))
     }
 }
 fn scm_remove(name: &str) -> io::Result<()> {
@@ -116,6 +150,9 @@ impl State for WindowsState {
     ) -> io::Result<String> {
         WindowsFs::reject_reparse(executable)?;
         WindowsFs::reject_reparse(data_dir)?;
+        if self.service_exists(name)? && !owns_service(name, executable)? {
+            return Ok("preserved foreign service".into());
+        }
         let command = if executable.try_exists()? {
             // Always reconcile SCM afterwards: even a successful command can leave
             // a service marked for deletion until the last process handle closes.
@@ -217,6 +254,26 @@ impl State for WindowsState {
         }
         Ok(())
     }
+    fn storage_locations(&mut self, template: &str) -> io::Result<Vec<String>> {
+        let path = KnownFolders
+            .resolve(template)?
+            .join("storage-location.yaml");
+        WindowsFs::reject_reparse(&path)?;
+        if !path.try_exists()? {
+            return Ok(vec![]);
+        }
+        use std::io::Read;
+        let mut text = String::new();
+        std::fs::File::open(path)?
+            .take(65536)
+            .read_to_string(&mut text)?;
+        // Log only the application's two top-level fields. Never resolve a YAML path.
+        Ok(text
+            .lines()
+            .filter(|l| l.starts_with("data:") || l.starts_with("config:"))
+            .map(|l| l.escape_debug().to_string())
+            .collect())
+    }
     fn remove_data(&mut self, template: &str) -> io::Result<()> {
         WindowsFs::default().remove_tree(&KnownFolders.resolve(template)?)
     }
@@ -226,6 +283,7 @@ impl State for WindowsState {
 struct Request {
     tasks: Vec<Task>,
     result: PathBuf,
+    gated: bool,
 }
 fn encode(request: &Request) -> io::Result<String> {
     Ok(serde_json::to_vec(request)
@@ -271,6 +329,22 @@ pub fn hidden_task(raw: &str) -> io::Result<Option<i32>> {
         || request.tasks.iter().any(|t| t.privileged() != elevated)
     {
         return Err(io::Error::other("invalid task execution context"));
+    }
+    if request.gated {
+        if !elevated {
+            return Err(io::Error::other("missing elevation"));
+        }
+        let ready = request.result.with_extension("ready");
+        let commit = request.result.with_extension("commit");
+        WindowsFs::reject_reparse(&request.result)?;
+        std::fs::File::create_new(&ready)?;
+        let start = Instant::now();
+        while !commit.try_exists()? {
+            if !request.result.try_exists()? || start.elapsed() > Duration::from_secs(600) {
+                return Ok(Some(1));
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
     }
     let result = system_state::execute_batch(&request.tasks, &mut WindowsState);
     // Open the pre-created file; do not create a caller-selected elevated output.
@@ -359,6 +433,7 @@ pub fn run_tasks(tasks: &[Task], context: TaskContext) -> io::Result<BatchOutcom
     let request = Request {
         tasks: tasks.to_vec(),
         result: result_file.clone(),
+        gated: false,
     };
     let flag = if route == Dispatch::Elevate {
         "--nyanpasu-elevated-task"
@@ -402,4 +477,78 @@ pub fn run_tasks(tasks: &[Task], context: TaskContext) -> io::Result<BatchOutcom
         return Err(io::Error::other("incomplete task result"));
     }
     Ok(BatchOutcome::Completed(result))
+}
+
+/// The broker has acquired the token before the parent touches installed files.
+/// Removing the private directory (including on rollback) cancels the wait.
+struct CleanupPermit {
+    _directory: tempfile::TempDir,
+    result: PathBuf,
+    tasks: Vec<Task>,
+    child: std::thread::JoinHandle<io::Result<i32>>,
+}
+pub(super) fn authorize(
+    tasks: Vec<Task>,
+) -> io::Result<Box<dyn crate::plugins::AuthorizedCleanup>> {
+    if commands::is_elevated() {
+        return Ok(Box::new(crate::plugins::LocalCleanup(tasks)));
+    }
+    let dir = tempfile::tempdir()?;
+    let result = dir.path().join("result.json");
+    std::fs::File::create_new(&result)?;
+    let raw = format!(
+        "--nyanpasu-elevated-task {}",
+        encode(&Request {
+            tasks: tasks.clone(),
+            result: result.clone(),
+            gated: true
+        })?
+    );
+    let exe = std::env::current_exe()?;
+    let child = std::thread::spawn(move || commands::run_elevated(&exe, &raw));
+    let start = Instant::now();
+    while !result.with_extension("ready").try_exists()? {
+        if child.is_finished() {
+            child
+                .join()
+                .map_err(|_| io::Error::other("cleanup broker panicked"))??;
+            return Err(io::Error::other("cleanup not authorized"));
+        }
+        if start.elapsed() > Duration::from_secs(120) {
+            return Err(io::Error::other("authorization timed out"));
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    Ok(Box::new(CleanupPermit {
+        _directory: dir,
+        result,
+        tasks,
+        child,
+    }))
+}
+impl crate::plugins::AuthorizedCleanup for CleanupPermit {
+    fn commit(
+        self: Box<Self>,
+        cx: &mut crate::engine::Context<'_>,
+    ) -> Result<(), crate::engine::PluginError> {
+        std::fs::File::create_new(self.result.with_extension("commit"))?;
+        let code = self
+            .child
+            .join()
+            .map_err(|_| io::Error::other("cleanup broker failed"))??;
+        let batch: BatchResult = serde_json::from_slice(&std::fs::read(&self.result)?)?;
+        if code != 0
+            || batch.exit_code != 0
+            || !batch.outcomes.iter().map(|o| &o.task).eq(self.tasks.iter())
+        {
+            return Err(io::Error::other("cleanup incomplete; retry uninstall").into());
+        }
+        for outcome in batch.outcomes {
+            cx.events.emit(crate::Event::SystemTask {
+                task: outcome.task.label(),
+                outcome: outcome.result.map_err(io::Error::other)?,
+            });
+        }
+        Ok(())
+    }
 }

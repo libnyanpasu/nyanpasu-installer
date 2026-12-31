@@ -155,6 +155,7 @@ pub struct Snapshot {
     pub location_locked: bool,
     pub directory_unwritable: bool,
     pub has_license: bool,
+    pub license_name: String,
     pub existing_version: Option<semver::Version>,
     pub relation: Option<VersionRelation>,
     pub steps: Vec<Step>,
@@ -205,7 +206,7 @@ enum Command {
     Scope(Scope),
     Directory(PathBuf),
     Maintenance(Maintenance),
-    Desktop(bool),
+    Option(String, bool),
     RemoveData(bool),
     Launch(bool),
     Language(String),
@@ -289,8 +290,8 @@ impl InstallerClient {
     pub fn choose_maintenance(&self, value: Maintenance) -> Result<(), Error> {
         self.command(Command::Maintenance(value))
     }
-    pub fn set_desktop_shortcut(&self, value: bool) -> Result<(), Error> {
-        self.command(Command::Desktop(value))
+    pub fn set_option(&self, id: String, value: bool) -> Result<(), Error> {
+        self.command(Command::Option(id, value))
     }
     pub fn set_remove_data(&self, value: bool) -> Result<(), Error> {
         self.command(Command::RemoveData(value))
@@ -395,6 +396,12 @@ fn initial(w: &Wizard, log_path: PathBuf) -> Snapshot {
         location_locked: w.existing().is_some(),
         directory_unwritable: false,
         has_license: w.manifest().has_license,
+        license_name: w
+            .manifest()
+            .plugins
+            .license_name
+            .clone()
+            .unwrap_or_default(),
         existing_version: w.existing().map(|e| e.version.clone()),
         relation: w
             .existing()
@@ -472,7 +479,7 @@ impl State {
         self.view.maintenance_choices = Maintenance::iter()
             .filter(|c| match c {
                 Maintenance::Overwrite => self.wizard.overwrite_allowed(),
-                Maintenance::UninstallFirst => true,
+                Maintenance::UninstallFirst => self.wizard.overwrite_allowed(),
                 Maintenance::Uninstall => self.view.relation == Some(VersionRelation::Same),
             })
             .collect();
@@ -571,7 +578,7 @@ impl State {
                 self.wizard.set_install_dir(path)
             }
             Command::Maintenance(m) => self.wizard.choose_maintenance(m),
-            Command::Desktop(v) => self.wizard.set_desktop_shortcut(v),
+            Command::Option(id, v) => self.wizard.set_option(&id, v),
             Command::RemoveData(v) => self.wizard.set_remove_data(v),
             Command::Launch(v) => self.wizard.set_launch_after(v),
             Command::Language(v) => self.wizard.set_language(v),
@@ -967,6 +974,14 @@ fn worker_loop(
                         events.emit(event);
                     }
                     if recover_on_init {
+                        crate::integration::recover_pending(
+                            &plan.manifest.product,
+                            plan.choices.scope,
+                            &mut *ports.registry,
+                            &mut *ports.shell,
+                            &mut *ports.fs,
+                            &mut events,
+                        )?;
                         transaction::recover_stale(
                             &mut *ports.fs,
                             &plan.choices.directory,
@@ -1085,7 +1100,10 @@ fn dependencies(plan: &Plan) -> Vec<Dependency> {
                 )),
                 DependencyKind::WebView2
                     if !plan.update
-                        && plan.manifest.plugins.webview != crate::model::WebViewMode::Fixed =>
+                        && !matches!(
+                            plan.manifest.plugins.webview,
+                            crate::model::WebViewMode::Fixed | crate::model::WebViewMode::None
+                        ) =>
                 {
                     Some(None)
                 }

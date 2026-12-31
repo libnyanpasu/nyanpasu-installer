@@ -64,7 +64,9 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
             });
             w.set_product(s.product.name.as_str().into());
             w.set_version(s.product.version.to_string().into());
-            w.set_languages(ModelRc::new(VecModel::from(Language::names())));
+            w.set_languages(ModelRc::new(VecModel::from(
+                Language::names::<SharedString>(),
+            )));
             w.set_language(language as i32);
             w.set_primary_text(primary_text(&text, s.primary_action));
             w.set_can_primary(action(Action::Next) || action(Action::QuickInstall));
@@ -77,7 +79,7 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
             w.set_can_directory(action(Action::SetInstallDir));
             w.set_location_locked(s.location_locked);
             w.set_directory_unwritable(s.directory_unwritable);
-            w.set_can_desktop(action(Action::SetDesktopShortcut));
+            w.set_can_option(action(Action::SetOption));
             w.set_can_launch(action(Action::SetLaunchAfter));
             w.set_can_remove(action(Action::SetRemoveData));
             w.set_can_cancel(s.can_cancel);
@@ -103,7 +105,26 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
             // A zero-width space after each separator lets a long path wrap
             // between folders instead of inside a name.
             w.set_install_dir_shown(directory.replace('\\', "\\\u{200b}").into());
-            w.set_desktop_shortcut(s.choices.desktop_shortcut);
+            w.set_license_name(s.license_name.as_str().into());
+            use nyanpasu_installer_core::options;
+            let rows = options::specs()
+                .filter_map(|spec| {
+                    let state = s.choices.options.get(spec.id)?;
+                    let label = match spec.id {
+                        options::PATH => text.get_opt_path(),
+                        options::DESKTOP => text.get_opt_desktop(),
+                        options::START => text.get_opt_start(),
+                        options::AUTO => text.get_opt_auto(),
+                        _ => return None,
+                    };
+                    Some(ui::HookChoice {
+                        id: spec.id.into(),
+                        label,
+                        active: state.checked,
+                    })
+                })
+                .collect::<Vec<_>>();
+            w.set_options(ModelRc::new(VecModel::from(rows)));
             w.set_launch_after(s.choices.launch_after);
             w.set_delete_data(s.choices.remove_data);
             w.set_maintenance(match s.choices.maintenance {

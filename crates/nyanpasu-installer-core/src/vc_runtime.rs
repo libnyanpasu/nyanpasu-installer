@@ -2,7 +2,7 @@
 use crate::{
     cli::UiMode,
     detect::{Hive, Registry, Value},
-    engine::{Context, Phase, Plan, Plugin, PluginError},
+    engine::{Context, Hook, Phase, Plan, PluginError},
     events::{Answer, DependencyKind, DependencyState, Event, Events, Prompt},
     system_state::{BatchOutcome, Task, TaskContext},
 };
@@ -82,7 +82,7 @@ pub enum Operation {
 }
 
 pub struct VcRuntime;
-impl Plugin for VcRuntime {
+impl Hook for VcRuntime {
     fn name(&self) -> &'static str {
         "VcRuntime"
     }

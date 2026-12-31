@@ -18,7 +18,24 @@ use windows::{
 /// How long terminated processes get to finish exiting.
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Default)]
-pub struct WindowsProcesses;
+pub struct WindowsProcesses {
+    keep: Vec<String>,
+}
+impl WindowsProcesses {
+    fn protected(&self, pid: u32) -> bool {
+        if self.keep.is_empty() {
+            return false;
+        }
+        let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+        else {
+            return true;
+        };
+        image(&Handle(handle))
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .is_none_or(|n| self.keep.iter().any(|k| k.eq_ignore_ascii_case(&n)))
+    }
+}
 fn session(pid: u32) -> io::Result<u32> {
     let mut id = 0;
     unsafe { ProcessIdToSessionId(pid, &mut id) }.map_err(io::Error::other)?;
@@ -85,8 +102,8 @@ impl Drop for Restart {
     }
 }
 impl Restart {
-    fn new(directory: &Path) -> io::Result<Self> {
-        fn files(dir: &Path, out: &mut Vec<Vec<u16>>) -> io::Result<()> {
+    fn new(directory: &Path, keep: &[String]) -> io::Result<Self> {
+        fn files(dir: &Path, keep: &[String], out: &mut Vec<Vec<u16>>) -> io::Result<()> {
             WindowsFs::reject_reparse(dir)?;
             if !dir.try_exists()? {
                 return Ok(());
@@ -98,11 +115,14 @@ impl Restart {
                     n.to_string_lossy()
                         .starts_with(crate::transaction::TXN_PREFIX)
                         || n == crate::transaction::LOCK_NAME
+                        || keep
+                            .iter()
+                            .any(|k| k.eq_ignore_ascii_case(&n.to_string_lossy()))
                 }) {
                     continue;
                 }
                 if path.is_dir() {
-                    files(&path, out)?;
+                    files(&path, keep, out)?;
                 } else {
                     out.push(wide(path));
                 }
@@ -110,7 +130,7 @@ impl Restart {
             Ok(())
         }
         let mut names = vec![];
-        files(directory, &mut names)?;
+        files(directory, keep, &mut names)?;
         let mut handle = 0;
         let mut key = [0u16; 33];
         win(unsafe { RmStartSession(&mut handle, None, PWSTR(key.as_mut_ptr())) })?;
@@ -152,6 +172,9 @@ impl Restart {
     }
 }
 impl Processes for WindowsProcesses {
+    fn preserve_running(&mut self, names: &[String]) {
+        self.keep = names.to_vec();
+    }
     fn graceful_stop(
         &mut self,
         names: &[String],
@@ -287,10 +310,12 @@ impl Processes for WindowsProcesses {
         Ok(true)
     }
     fn locking(&mut self, directory: &Path, scope: Scope) -> io::Result<Vec<String>> {
-        Ok(Restart::new(directory)?
+        Ok(Restart::new(directory, &self.keep)?
             .list()?
             .into_iter()
-            .filter(|p| permitted(p.Process.dwProcessId, scope))
+            .filter(|p| {
+                permitted(p.Process.dwProcessId, scope) && !self.protected(p.Process.dwProcessId)
+            })
             .map(|p| {
                 String::from_utf16_lossy(
                     &p.strAppName[..p
@@ -312,10 +337,11 @@ impl Processes for WindowsProcesses {
             .collect())
     }
     fn close_locked(&mut self, directory: &Path, scope: Scope) -> io::Result<()> {
-        let restart = Restart::new(directory)?;
+        let restart = Restart::new(directory, &self.keep)?;
         for process in restart.list()? {
             if process.Process.dwProcessId == std::process::id()
                 || !permitted(process.Process.dwProcessId, scope)
+                || self.protected(process.Process.dwProcessId)
             {
                 win(unsafe {
                     RmAddFilter(
@@ -374,5 +400,30 @@ impl Processes for WindowsProcesses {
             }
         }
         Ok(())
+    }
+}
+
+/// Updaters run out of a temporary directory, so use the launching image.
+pub fn parent_image() -> io::Result<std::path::PathBuf> {
+    unsafe {
+        let snapshot =
+            Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(io::Error::other)?);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        Process32FirstW(snapshot.0, &mut entry).map_err(io::Error::other)?;
+        while entry.th32ProcessID != std::process::id() {
+            Process32NextW(snapshot.0, &mut entry).map_err(io::Error::other)?;
+        }
+        let parent = Handle(
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                entry.th32ParentProcessID,
+            )
+            .map_err(io::Error::other)?,
+        );
+        image(&parent)
     }
 }

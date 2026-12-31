@@ -278,6 +278,21 @@ pub struct ChangeSet<'a> {
 }
 
 impl Transaction {
+    pub(crate) fn work(&self) -> &Path {
+        &self.work
+    }
+    pub(crate) fn write_record(
+        &self,
+        fs: &mut dyn Fs,
+        record: &InstallRecord,
+    ) -> Result<(), Error> {
+        let path = self.root.join(RECORD_NAME);
+        let bytes = record
+            .to_json()
+            .map_err(|e| file_error(FileStep::EncodeRecord, &path, io::Error::other(e)))?;
+        fs.write_file(&path, &mut bytes.as_slice())
+            .map_err(|e| file_error(FileStep::WriteRecord, &path, e))
+    }
     fn mkdirs(&mut self, fs: &mut dyn Fs, path: &Path) -> Result<(), Error> {
         let mut missing = Vec::new();
         let mut current = path;
@@ -308,6 +323,15 @@ impl Transaction {
         events: &mut dyn Events,
         change: ChangeSet<'_>,
     ) -> Result<Self, Error> {
+        Self::apply_inner_plan(fs, payload, events, change, false)
+    }
+    pub(crate) fn apply_inner_plan(
+        fs: &mut dyn Fs,
+        payload: &mut dyn Payload,
+        events: &mut dyn Events,
+        change: ChangeSet<'_>,
+        retain_record: bool,
+    ) -> Result<Self, Error> {
         let ChangeSet {
             root,
             files,
@@ -337,7 +361,7 @@ impl Transaction {
             owns_backup: false,
             old_files: old_files.to_vec(),
         };
-        if let Err(error) = tx.apply_inner(fs, payload, events, change) {
+        if let Err(error) = tx.apply_inner(fs, payload, events, change, retain_record) {
             let failures = tx.rollback(fs, events);
             return Err(if failures.is_empty() {
                 error
@@ -357,6 +381,7 @@ impl Transaction {
         payload: &mut dyn Payload,
         events: &mut dyn Events,
         change: ChangeSet<'_>,
+        retain_record: bool,
     ) -> Result<(), Error> {
         let ChangeSet {
             files,
@@ -368,12 +393,14 @@ impl Transaction {
             .iter()
             .map(|f| f.path.as_str())
             .chain(old_files.iter().map(String::as_str))
-            .chain([RECORD_NAME])
+            .chain((!retain_record).then_some(RECORD_NAME))
         {
             fs.validate_path(&self.root, name)
                 .map_err(|source| file_error(FileStep::Validate, &self.root.join(name), source))?;
         }
         self.mkdirs(fs, &self.root.clone())?;
+        fs.lock_install(&self.root)
+            .map_err(|e| file_error(FileStep::Inspect, &self.root, e))?;
         self.work = fs
             .work_dir(&self.root)
             .map_err(|source| file_error(FileStep::CreateDirectory, &self.root, source))?;
@@ -465,7 +492,7 @@ impl Transaction {
             .iter()
             .map(String::as_str)
             .chain(files.iter().map(|f| f.path.as_str()))
-            .chain([RECORD_NAME])
+            .chain((!retain_record).then_some(RECORD_NAME))
         {
             affected
                 .entry(name.to_lowercase())
