@@ -15,7 +15,7 @@ path = '{ProgramData}/nyanpasu-service/data/nyanpasu-service.exe'
 data-dir = '{ProgramData}/nyanpasu-service'
 
 [app-data]
-dirs = ['{AppData}/moe.elaina.clash.nyanpasu', '{LocalAppData}/moe.elaina.clash.nyanpasu', '{AppData}/Clash Nyanpasu', '{LocalAppData}/Clash Nyanpasu']
+dirs = ['{AppData}/moe.elaina.clash.nyanpasu', '{LocalAppData}/moe.elaina.clash.nyanpasu', '{AppData}/Clash Nyanpasu', '{LocalAppData}/Clash Nyanpasu/data']
 dir-pointer = { key = 'Software\Clash Nyanpasu', value = 'AppDir' }
 
 [integrations]

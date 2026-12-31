@@ -110,7 +110,11 @@ fn service_owner(plan: &Plan, cx: &Context<'_>) -> crate::system_state::ServiceO
     crate::system_state::ServiceOwner {
         directory: plan.choices.directory.clone(),
         scope: plan.choices.scope,
-        sid: cx.registry.interactive_account().unwrap_or_default(),
+        sid: cx
+            .registry
+            .interactive_account()
+            .or_else(|_| cx.registry.account())
+            .unwrap_or_default(),
         arp: crate::detect::uninstall_key(&plan.manifest.product),
     }
 }
@@ -456,6 +460,7 @@ pub mod remove_service {
                     executable: cx.folders.resolve(&s.path)?,
                     data_dir: cx.folders.resolve(&s.data_dir)?,
                 };
+                scratch.service = Some(task.clone());
                 if cx.commands.task_pending(&task)? {
                     tasks.push(task)
                 } else {
@@ -582,6 +587,7 @@ pub mod remove_app_data {
                     phase,
                     self.name(),
                     &[Task::RemoveUserData {
+                        installation: plan.choices.directory.clone(),
                         dirs: plan.manifest.plugins.app_data.clone(),
                         pointer: plan.manifest.plugins.dir_pointer.clone(),
                         preferences: crate::detect::product_key(&plan.manifest.product),

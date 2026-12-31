@@ -16,6 +16,7 @@ struct Fake {
     proxy: ProxyState,
     flags: Vec<u32>,
     dirs: Vec<String>,
+    ownership: Option<Ownership>,
     service: bool,
     paths: bool,
     services_removed: Vec<String>,
@@ -59,6 +60,9 @@ impl State for Fake {
     }
     fn exists(&mut self, _: &Path) -> io::Result<bool> {
         Ok(self.paths)
+    }
+    fn service_ownership(&mut self, _: &Task) -> io::Result<Ownership> {
+        Ok(self.ownership.unwrap_or(Ownership::Exclusive))
     }
     fn service_exists(&mut self, _: &str) -> io::Result<bool> {
         Ok(self.service)
@@ -185,6 +189,15 @@ fn batch_detects_service_without_executable_and_autostart_pairs() {
         executable: "missing.exe".into(),
         data_dir: "data".into(),
     };
+    let mut residue = Fake {
+        paths: true,
+        ownership: Some(Ownership::Unknown),
+        ..Fake::default()
+    };
+    assert!(execute(&task, &mut residue).is_err());
+    assert!(residue.services_removed.is_empty());
+    residue.paths = false;
+    assert!(execute(&task, &mut residue).is_ok());
     for (service, paths) in [(false, false), (true, false), (false, true)] {
         let mut fake = Fake {
             service,
@@ -230,6 +243,7 @@ fn custom_data_pointer_target_is_never_recursively_deleted() {
     );
     let result = execute(
         &Task::RemoveUserData {
+            installation: "C:/Programs/App".into(),
             dirs: vec!["{AppData}/Test".into()],
             pointer: Some(DirPointer {
                 key: "Software/Test".into(),
@@ -323,6 +337,19 @@ fn service_requires_an_exclusive_sid_and_matching_scm_app_dir() {
         scope: Default::default(),
     };
     let exe = Path::new(r"C:\ProgramData\svc.exe");
+    let spaced = ServiceOwner {
+        directory: r"C:\Program -- Files\Example".into(),
+        ..owner.clone()
+    };
+    assert_eq!(
+        service_owner(
+            r#"C:\ProgramData\svc.exe server --nyanpasu-app-dir="C:\Program -- Files\Example" --service"#,
+            exe,
+            &spaced,
+            "S-1-2"
+        ),
+        Ownership::Exclusive
+    );
     for cmd in [
         r#"C:\ProgramData\svc.exe server --nyanpasu-app-dir "C:\Program Files\Example" --service"#,
         r#""\\?\C:\ProgramData\svc.exe" server --nyanpasu-app-dir C:\Program Files\Example --service"#,
@@ -357,6 +384,7 @@ fn overlapping_app_dir_preserves_pointer_and_default_tree() {
     );
     let result = execute(
         &Task::RemoveUserData {
+            installation: "C:/Programs/App".into(),
             dirs: vec!["{AppData}/Test".into()],
             pointer: Some(DirPointer {
                 key: key.1.clone(),

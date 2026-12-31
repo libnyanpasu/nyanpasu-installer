@@ -178,7 +178,20 @@ impl Registry for WindowsRegistry {
             r"Global\NyanpasuInstaller-{:x}",
             Sha256::digest(id.to_lowercase().as_bytes())
         );
-        let handle = super::Handle(unsafe { CreateMutexW(None, false, pc(&wide(name)))? });
+        let handle = super::Handle(
+            unsafe { CreateMutexW(None, false, pc(&wide(name))) }
+                .map_err(super::os_error)
+                .map_err(|e| {
+                    if e.kind() == io::ErrorKind::PermissionDenied {
+                        io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "another account holds the product lock",
+                        )
+                    } else {
+                        e
+                    }
+                })?,
+        );
         match unsafe { WaitForSingleObject(handle.0, 0) } {
             WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Box::new(Lease(handle))),
             _ => Err(io::Error::new(

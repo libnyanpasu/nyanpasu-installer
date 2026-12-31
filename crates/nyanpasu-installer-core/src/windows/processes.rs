@@ -24,15 +24,29 @@ pub struct WindowsProcesses {
 }
 impl WindowsProcesses {
     fn instance_image(&self, path: &Path) -> bool {
-        path.parent().is_some_and(|p| {
-            !self.directory.as_os_str().is_empty()
-                && crate::integration::same_target(p, &self.directory)
-        })
+        if self.directory.as_os_str().is_empty()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
+        let root = format!("{}\\", crate::integration::normalized(&self.directory));
+        if crate::integration::normalized(path).starts_with(&root) {
+            return true;
+        }
+        // Only resolve 8.3 aliases when lexical containment failed.
+        (path.as_os_str().to_string_lossy().contains('~')
+            || self.directory.as_os_str().to_string_lossy().contains('~'))
+            && path
+                .ancestors()
+                .skip(1)
+                .any(|p| crate::integration::same_target(p, &self.directory))
     }
     fn owned_pid(&self, pid: u32) -> io::Result<bool> {
         let handle = Handle(
             unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
-                .map_err(io::Error::other)?,
+                .map_err(super::os_error)?,
         );
         Ok(self.instance_image(&image(&handle)?))
     }
@@ -59,12 +73,22 @@ fn session(pid: u32) -> io::Result<u32> {
     unsafe { ProcessIdToSessionId(pid, &mut id) }.map_err(io::Error::other)?;
     Ok(id)
 }
-fn permitted(pid: u32, _scope: Scope) -> bool {
+fn session_allowed(scope: Scope, same_session: bool) -> bool {
+    scope == Scope::AllUsers || same_session
+}
+fn permitted(pid: u32, scope: Scope) -> bool {
     pid != std::process::id()
-        && (session(pid)
-            .ok()
-            .zip(session(std::process::id()).ok())
-            .is_some_and(|(a, b)| a == b))
+        && session_allowed(
+            scope,
+            session(pid)
+                .ok()
+                .zip(session(std::process::id()).ok())
+                .is_some_and(|(a, b)| a == b),
+        )
+}
+fn unavailable_process(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(87 | 1168))
+        || error.kind() == io::ErrorKind::PermissionDenied
 }
 fn processes() -> io::Result<Vec<(u32, String)>> {
     unsafe {
@@ -107,7 +131,7 @@ fn image(handle: &Handle) -> io::Result<std::path::PathBuf> {
             &mut len,
         )
     }
-    .map_err(io::Error::other)?;
+    .map_err(super::os_error)?;
     Ok(String::from_utf16_lossy(&name[..len as usize]).into())
 }
 struct Restart(u32);
@@ -389,28 +413,39 @@ impl Processes for WindowsProcesses {
             if !permitted(pid, scope) || !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
                 continue;
             }
-            if !self.owned_pid(pid)? {
-                continue;
+            // Probe and terminate on the same handle. A PID may disappear
+            // between the Toolhelp snapshot and OpenProcess. Denied images
+            // stay visible in the lock UI but never qualify by name alone.
+            let opened = unsafe {
+                OpenProcess(
+                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    false,
+                    pid,
+                )
             }
-            let handle = Handle(
-                unsafe {
-                    OpenProcess(
-                        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                        false,
-                        pid,
-                    )
-                }
-                .map_err(io::Error::other)?,
-            );
-            // Recheck image after opening the handle: enumeration may race PID reuse.
-            let path = image(&handle)?;
+            .map_err(super::os_error);
+            let handle = match opened {
+                Ok(h) => Handle(h),
+                Err(e) if unavailable_process(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            let path = match image(&handle) {
+                Ok(path) => path,
+                Err(e) if unavailable_process(&e) => continue,
+                Err(e) => return Err(e),
+            };
             if self.instance_image(&path)
                 && path
                     .file_name()
                     .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))
                 && permitted(pid, scope)
             {
-                unsafe { TerminateProcess(handle.0, 1) }.map_err(io::Error::other)?;
+                if let Err(e) = unsafe { TerminateProcess(handle.0, 1) }.map_err(super::os_error) {
+                    if unavailable_process(&e) {
+                        continue;
+                    }
+                    return Err(e);
+                }
                 ended.push((name, handle));
             }
         }
@@ -457,5 +492,23 @@ pub fn parent_image() -> io::Result<std::path::PathBuf> {
             .map_err(io::Error::other)?,
         );
         image(&parent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn subprocess_boundaries_and_session_policy() {
+        let mut processes = WindowsProcesses::default();
+        processes.select_instance(Path::new(r"C:\App"));
+        assert!(processes.instance_image(Path::new(r"\\?\C:\APP\WebView2\msedgewebview2.exe")));
+        assert!(!processes.instance_image(Path::new(r"C:\App2\app.exe")));
+        assert!(!processes.instance_image(Path::new(r"C:\App\..\Elsewhere\app.exe")));
+        assert!(session_allowed(Scope::AllUsers, false));
+        assert!(!session_allowed(Scope::CurrentUser, false));
+        assert!(session_allowed(Scope::CurrentUser, true));
+        assert!(unavailable_process(&io::Error::from_raw_os_error(87)));
+        assert!(unavailable_process(&io::Error::from_raw_os_error(5)));
     }
 }

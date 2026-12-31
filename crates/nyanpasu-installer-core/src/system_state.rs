@@ -110,9 +110,32 @@ pub fn service_owner(command: &str, exe: &Path, owner: &ServiceOwner, acl: &str)
     if !args.starts_with("server ") {
         return Ownership::Unknown;
     }
-    let mut dirs = args.split(" --").skip(1).filter_map(|a| {
-        a.strip_prefix("nyanpasu-app-dir ")
-            .or_else(|| a.strip_prefix("nyanpasu-app-dir="))
+    // SCM may quote the entire argument or only its value. Unquoted
+    // values can contain spaces. A quoted " --" is part of the path.
+    let mut fields = Vec::new();
+    let mut quoted = false;
+    let mut begin = 0;
+    for (i, c) in args.char_indices() {
+        if c == '"' {
+            quoted = !quoted
+        }
+        let tail = args[i..].trim_start();
+        if !quoted && c.is_whitespace() && (tail.starts_with("--") || tail.starts_with("\"--")) {
+            fields.push(args[begin..i].trim());
+            begin = i + c.len_utf8();
+        }
+    }
+    if quoted {
+        return Ownership::Unknown;
+    }
+    fields.push(args[begin..].trim());
+    let mut dirs = fields.into_iter().filter_map(|a| {
+        let a = a
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(a);
+        a.strip_prefix("--nyanpasu-app-dir ")
+            .or_else(|| a.strip_prefix("--nyanpasu-app-dir="))
     });
     let Some(dir) = dirs.next() else {
         return Ownership::Unknown;
@@ -173,6 +196,7 @@ pub enum Task {
     },
     ResetProxy(SystemProxyOptions),
     RemoveUserData {
+        installation: PathBuf,
         dirs: Vec<String>,
         pointer: Option<DirPointer>,
         preferences: String,
@@ -312,7 +336,18 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
             data_dir,
             ..
         } => {
+            if !state.service_exists(name)?
+                && !state.exists(executable)?
+                && !state.exists(data_dir)?
+            {
+                return Ok("service already removed".into());
+            }
             let ownership = state.service_ownership(task)?;
+            if ownership == Ownership::Unknown {
+                return Err(io::Error::other(
+                    "service residue cannot be attributed; cleanup remains pending",
+                ));
+            }
             if ownership != Ownership::Exclusive {
                 return Ok(format!("preserved: {ownership:?} service"));
             }
@@ -354,6 +389,7 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
             return Ok(format!("proxy preserved: {before:?}"));
         }
         Task::RemoveUserData {
+            installation,
             dirs,
             pointer,
             preferences,
@@ -373,18 +409,46 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
                 };
                 protected.push(dir.clone());
             }
+            let normalize = |state: &mut dyn State, path: &Path| -> io::Result<String> {
+                let canonical = match state.canonicalize(path) {
+                    Ok(p) => p,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_owned(),
+                    Err(e) => return Err(e),
+                };
+                Ok(format!("{}\\", crate::integration::normalized(&canonical)))
+            };
+            let install = normalize(state, installation)?;
             let mut roots = vec![];
+            let mut skipped = vec![];
             for dir in dirs {
                 let portable = dir.replace('\\', "/");
                 if !(portable.starts_with("{AppData}/") || portable.starts_with("{LocalAppData}/"))
                 {
                     return Ok("preserved: invalid cleanup root".into());
                 }
-                roots.push(state.data_root(dir)?);
-                match state.storage_locations(dir) {
-                    Ok(paths) => protected.extend(paths),
-                    Err(e) => {
-                        return Ok(format!("preserved: cannot read storage-location.yaml: {e}"));
+                let path = state.data_root(dir)?;
+                let root = normalize(state, &path)?;
+                // The default LocalAppData root can also be the installation.
+                // Only explicitly configured data subdirectories may be removed.
+                if install.starts_with(&root) {
+                    skipped.push(dir.as_str());
+                } else {
+                    roots.push((dir, root));
+                }
+                // An explicit data subtree can have a sibling config directory.
+                // Read the parent pointer without granting parent deletion.
+                let parent = portable
+                    .rsplit_once('/')
+                    .map(|(parent, _)| parent)
+                    .filter(|s| s.contains('/'));
+                for template in std::iter::once(dir.as_str()).chain(parent) {
+                    match state.storage_locations(template) {
+                        Ok(paths) => protected.extend(paths),
+                        Err(e) => {
+                            return Ok(format!(
+                                "preserved: cannot read storage-location.yaml: {e}"
+                            ));
+                        }
                     }
                 }
             }
@@ -399,15 +463,14 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
                 {
                     return Ok("preserved: ambiguous migrated directory".into());
                 }
-                let target = state.canonicalize(path).unwrap_or_else(|_| path.into());
-                let normalized = |p: &Path| format!("{}\\", crate::integration::normalized(p));
-                if roots.iter().any(|r| {
-                    normalized(r).starts_with(&normalized(&target))
-                        || normalized(&target).starts_with(&normalized(r))
-                }) {
+                let normalized = normalize(state, path)?;
+                if roots
+                    .iter()
+                    .any(|(_, root)| normalized.starts_with(root) || root.starts_with(&normalized))
+                {
                     return Ok(format!(
                         "preserved: migrated data overlaps {}",
-                        target.display()
+                        path.display()
                     ));
                 }
             }
@@ -415,7 +478,7 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
                 "custom directories preserved: {}",
                 protected.join(", ")
             )];
-            for dir in dirs {
+            for (dir, _) in roots {
                 if let Err(e) = state.remove_data(dir) {
                     errors.push(format!("{dir}: {e}"))
                 }
@@ -436,6 +499,12 @@ pub fn execute(task: &Task, state: &mut dyn State) -> io::Result<String> {
                     notes.join("; "),
                     errors.join("; ")
                 )));
+            }
+            if !skipped.is_empty() {
+                return Ok(format!(
+                    "preserved: installation overlaps {}",
+                    skipped.join(", ")
+                ));
             }
             return Ok(notes.join("; "));
         }

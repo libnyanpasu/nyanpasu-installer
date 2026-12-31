@@ -100,7 +100,7 @@ pub(crate) fn run() -> Result<i32, Error> {
         return Ok(code);
     }
     let engine = Engine::new(builtins());
-    let mut args = engine.parse(raw).context(ArgumentsSnafu)?;
+    let args = engine.parse(raw).context(ArgumentsSnafu)?;
     if args.ui == UiMode::Silent {
         nyanpasu_installer_core::windows::attach_console();
     }
@@ -146,7 +146,23 @@ pub(crate) fn run() -> Result<i32, Error> {
         }
         payload = Box::new(stream);
         let requested = args.elevated.as_ref().map(|c| c.scope).or(args.scope);
-        detect::reject_msi(&mut registry, &manifest.product).context(DefaultsSnafu)?;
+        if let Err(source) = detect::reject_msi(&mut registry, &manifest.product) {
+            if args.ui == UiMode::Interactive {
+                use windows::{
+                    Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+                    core::HSTRING,
+                };
+                unsafe {
+                    MessageBoxW(
+                        None,
+                        &HSTRING::from(source.to_string()),
+                        &HSTRING::from(&manifest.product.name),
+                        MB_OK | MB_ICONERROR,
+                    );
+                }
+            }
+            return Err(Error::Defaults { source });
+        }
         // Read only until scope and instance have been selected. A crash during
         // first registration can leave a journal without a visible ARP entry.
         let mut pending = vec![];
@@ -183,6 +199,17 @@ pub(crate) fn run() -> Result<i32, Error> {
                                 .map_or(true, |k| k.is_some())
                     })));
             if selected {
+                if let Some(exit) = elevate_pending(
+                    *scope,
+                    nyanpasu_installer_core::windows::is_elevated(),
+                    args.elevated.is_some(),
+                    raw,
+                    &mut WindowsElevation,
+                )
+                .context(DefaultsSnafu)?
+                {
+                    return Ok(exit);
+                }
                 recover(&manifest.product, *scope, root, &mut registry, &mut initial)
                     .context(DefaultsSnafu)?;
             }
@@ -294,11 +321,7 @@ pub(crate) fn run() -> Result<i32, Error> {
             };
             let fixed = match fixed {
                 Some(fixed) => fixed,
-                None => nyanpasu_installer_format::fixed_runtime(
-                    &old.directory.join("WebView2"),
-                    std::env::consts::ARCH,
-                )
-                .context(DefaultsSnafu)?,
+                None => legacy_fixed(&old.directory.join("WebView2")).context(DefaultsSnafu)?,
             };
             if fixed
                 != (manifest.plugins.webview == nyanpasu_installer_core::model::WebViewMode::Fixed)
@@ -335,7 +358,8 @@ pub(crate) fn run() -> Result<i32, Error> {
         }
         let (original, spec) =
             uninstall_startup(&original, &mut registry, &mut initial).context(DefaultsSnafu)?;
-        args.uninstall_from = Some(original.clone());
+        // Keep uninstall_from as the actual entry directory through UAC.
+        // Only the verified installation root belongs in Choices.
         if let Some(choices) = &args.elevated
             && (!WindowsFs::default()
                 .same_directory(&choices.directory, &original)
@@ -410,6 +434,43 @@ pub(crate) fn run() -> Result<i32, Error> {
     } else {
         nyanpasu_installer_slint::run(client, mode).context(FrontendSnafu)
     }
+}
+
+/// A partially registered first installation has no usable ARP snapshot yet.
+/// Re-enter startup with the original switches before reading required fields.
+fn elevate_pending(
+    scope: Scope,
+    elevated: bool,
+    continuation: bool,
+    raw: &str,
+    broker: &mut dyn nyanpasu_installer_core::session::Elevation,
+) -> io::Result<Option<i32>> {
+    if scope != Scope::AllUsers || elevated {
+        return Ok(None);
+    }
+    if continuation {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "recovery requires an elevated process",
+        ));
+    }
+    broker.relaunch(raw).map(Some)
+}
+
+fn legacy_fixed(dir: &std::path::Path) -> io::Result<bool> {
+    if !dir.try_exists()? {
+        return Ok(false);
+    }
+    if nyanpasu_installer_format::fixed_runtime(dir, std::env::consts::ARCH)? {
+        return Ok(true);
+    }
+    if std::fs::read_dir(dir)?.next().is_none() {
+        return Ok(false);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Fixed WebView2 is incomplete or incompatible. Repair it before updating.",
+    ))
 }
 
 fn recover(
@@ -510,11 +571,19 @@ fn uninstall_startup(
         .as_ref()
         .and_then(|k| detect::field(k, "PendingCleanup"))
         .is_some();
-    if repair_entry && !pending {
+    let retired = repair_entry
+        && key.is_none()
+        && repair::retired_entry(
+            &mut fs,
+            root,
+            &bootstrap.product.identifier,
+            bootstrap.scope,
+        )?;
+    if repair_entry && !pending && !retired {
         return Err(io::Error::other("no matching uninstall repair"));
     }
     let spec = if recovered {
-        read(if pending { repair } else { record })?
+        read(if pending || retired { repair } else { record })?
     } else {
         bootstrap.clone()
     };
@@ -574,10 +643,50 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn selected_machine_recovery_relaunches_before_arp_detection() {
+        struct Broker(String);
+        impl nyanpasu_installer_core::session::Elevation for Broker {
+            fn relaunch(&mut self, raw: &str) -> io::Result<i32> {
+                self.0 = raw.into();
+                Ok(17)
+            }
+        }
+        let mut broker = Broker(String::new());
+        let raw = r"/S /ALLUSERS /D=C:\Test Product";
+        assert_eq!(
+            elevate_pending(Scope::AllUsers, false, false, raw, &mut broker).unwrap(),
+            Some(17)
+        );
+        assert_eq!(broker.0, raw);
+        assert!(
+            elevate_pending(Scope::AllUsers, true, false, raw, &mut broker)
+                .unwrap()
+                .is_none()
+        );
+        assert!(elevate_pending(Scope::AllUsers, false, true, raw, &mut broker).is_err());
+        assert!(
+            elevate_pending(Scope::CurrentUser, false, false, raw, &mut broker)
+                .unwrap()
+                .is_none()
+        );
+    }
+    #[test]
+    fn distinguish_missing_empty_and_broken_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("WebView2");
+        assert!(!legacy_fixed(&runtime).unwrap());
+        fs::create_dir(&runtime).unwrap();
+        assert!(!legacy_fixed(&runtime).unwrap());
+        fs::write(runtime.join("file.dll"), b"residue").unwrap();
+        assert!(legacy_fixed(&runtime).is_err());
+        fs::write(runtime.join("msedgewebview2.exe"), b"truncated").unwrap();
+        assert!(legacy_fixed(&runtime).is_err());
+    }
+    #[test]
     fn bare_startup_recovers_then_reloads_renamed_inventory() {
         for placed in [true, false] {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path();
+            let root = &WindowsFs::default().normalize(dir.path()).unwrap();
             let work = root.join(format!("{TXN_PREFIX}fixture"));
             fs::create_dir_all(work.join("backup")).unwrap();
             fs::write(
@@ -606,7 +715,7 @@ mod tests {
     #[test]
     fn repair_entry_survives_missing_final_inventory() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let root = &WindowsFs::default().normalize(dir.path()).unwrap();
         let entry = root.join(repair::DIR);
         fs::create_dir(&entry).unwrap();
         fs::write(root.join(repair::RECORD), inventory(root, "old.exe")).unwrap();
@@ -622,8 +731,41 @@ mod tests {
         ));
         let (selected, spec) =
             uninstall_startup(&entry, &mut r, &mut InitialEvents::default()).unwrap();
-        assert_eq!(selected, root);
+        assert_eq!(selected, *root);
         assert_eq!(spec.product.main_binary, "old.exe");
+        fs::write(root.join(RECORD_NAME), b"corrupt").unwrap();
+        let engine = Engine::new(builtins());
+        let args = engine
+            .parse(&format!(
+                r#"--nyanpasu-uninstall-from "{}""#,
+                entry.display()
+            ))
+            .unwrap();
+        let defaults = nyanpasu_installer_core::wizard::Defaults {
+            current_user: "ignored".into(),
+            all_users: "ignored".into(),
+            language: "en".into(),
+        };
+        let wizard = Wizard::new(
+            args.clone(),
+            Some(spec.existing(selected)),
+            spec.manifest(),
+            defaults,
+            Workflow::Uninstall,
+        )
+        .unwrap();
+        let elevated = engine
+            .parse(&args.elevated_command_line(wizard.choices()).unwrap())
+            .unwrap();
+        assert_eq!(elevated.elevated.unwrap().directory, *root);
+        let origin = elevated.uninstall_from.unwrap();
+        assert_eq!(origin, entry);
+        assert_eq!(
+            uninstall_startup(&origin, &mut r, &mut InitialEvents::default())
+                .unwrap()
+                .0,
+            *root
+        );
         fs::write(root.join(repair::RECORD), inventory(&entry, "other.exe")).unwrap();
         assert!(uninstall_startup(&entry, &mut r, &mut InitialEvents::default()).is_err());
     }

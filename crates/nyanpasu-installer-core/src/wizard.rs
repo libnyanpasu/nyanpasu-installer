@@ -144,9 +144,9 @@ impl Wizard {
         if !manifest.install_mode.allows(scope) {
             return Err(Error::Scope { scope });
         }
-        let directory = args
-            .uninstall_from
-            .clone()
+        let directory = (workflow == Workflow::Uninstall)
+            .then(|| existing.as_ref().map(|e| e.directory.clone()))
+            .flatten()
             .or_else(|| args.directory.clone())
             .or_else(|| existing.as_ref().map(|e| e.directory.clone()))
             .unwrap_or_else(|| match scope {

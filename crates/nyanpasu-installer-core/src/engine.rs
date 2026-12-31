@@ -89,6 +89,7 @@ pub trait Hook: Send + Sync {
 
 #[derive(Default)]
 pub struct UninstallScratch {
+    pub(crate) service: Option<crate::system_state::Task>,
     pub(crate) user: Vec<crate::system_state::Task>,
     pub(crate) machine: Vec<crate::system_state::Task>,
 }
@@ -242,7 +243,7 @@ impl Plan {
     pub fn previous_files(&self) -> Vec<String> {
         match self.existing.as_ref().map(|e| &e.kind) {
             Some(InstallKind::Recorded(record)) => record.installed_paths.clone(),
-            Some(InstallKind::Nsis | InstallKind::KnownFiles) => known_nsis_files(
+            Some(InstallKind::Nsis | InstallKind::KnownFiles(_)) => known_nsis_files(
                 self.manifest.files.iter().map(|f| f.path.clone()),
                 &self.existing.as_ref().expect("existing NSIS").main_binary,
             ),
@@ -458,6 +459,13 @@ impl Engine {
             cx.events,
         )
         .map_err(|source| Error::Location { source })?;
+        if repair::finish_retirement(plan, cx).map_err(|source| Error::Location { source })?
+            && plan.mode == Mode::Uninstall
+        {
+            cx.fs.unlock_install();
+            let _ = cx.fs.remove_empty_dir(&plan.choices.directory);
+            return Ok(());
+        }
         let check = (|| -> io::Result<()> {
             if plan.mode == Mode::Install {
                 crate::detect::reject_msi(cx.registry, product)?;
@@ -485,23 +493,29 @@ impl Engine {
             {
                 return Err(io::Error::other("installation moved during setup"));
             }
-            if let Some(InstallKind::Recorded(snapshot)) = plan.existing.as_ref().map(|e| &e.kind)
-                && repair::Cleanup::load(plan, cx)?.is_none()
-                && let Some(bytes) = cx
-                    .fs
-                    .read_file(&plan.choices.directory.join(transaction::RECORD_NAME))?
-            {
-                let current = InstallRecord::from_json(&bytes).map_err(io::Error::other)?;
-                if current.instance != snapshot.instance
-                    || current.product_version != snapshot.product_version
-                    || current.main_binary_name != snapshot.main_binary_name
-                    || current.installed_paths != snapshot.installed_paths
-                    || current.extensions != snapshot.extensions
-                {
-                    return Err(io::Error::other(
-                        "installation inventory changed, restart setup",
-                    ));
+            let root = &plan.choices.directory;
+            cx.fs.validate_path(root, transaction::RECORD_NAME)?;
+            let bytes = cx.fs.read_file(&root.join(transaction::RECORD_NAME))?;
+            let unchanged = if let Some(pending) = repair::Cleanup::load(plan, cx)? {
+                pending.matches_original(bytes.as_deref())
+            } else {
+                match (plan.existing.as_ref().map(|e| &e.kind), bytes.as_deref()) {
+                    (None | Some(InstallKind::Nsis), None) => true,
+                    (Some(InstallKind::Recorded(snapshot)), Some(bytes)) => {
+                        InstallRecord::from_json(bytes).is_ok_and(|current| {
+                            current == **snapshot && current.matches_directory(root)
+                        })
+                    }
+                    (Some(kind @ InstallKind::KnownFiles(_)), Some(bytes)) => {
+                        *kind == InstallKind::known_files(bytes)
+                    }
+                    _ => false,
                 }
+            };
+            if !unchanged {
+                return Err(io::Error::other(
+                    "installation inventory changed, restart setup",
+                ));
             }
             Ok(())
         })();
@@ -526,7 +540,7 @@ impl Engine {
                         return Err(Error::LegacyExit { code });
                     }
                 }
-                InstallKind::Recorded(_) | InstallKind::KnownFiles => {
+                InstallKind::Recorded(_) | InstallKind::KnownFiles(_) => {
                     let mut removal = plan.clone();
                     removal.mode = Mode::Uninstall;
                     removal.update = true;
@@ -728,21 +742,7 @@ impl Engine {
                 return Err(recover(Error::Files { source }, tx, journal, cx));
             }
             commit(tx, Phase::AfterUninstall, journal, cx);
-            cx.registry
-                .write_key(
-                    plan.choices.scope.into(),
-                    &crate::detect::uninstall_key(&plan.manifest.product),
-                    None,
-                )
-                .map_err(location)?;
-            for path in [repair::STUB, repair::RECORD] {
-                cx.fs
-                    .remove_file(&plan.choices.directory.join(path))
-                    .map_err(location)?;
-            }
-            cx.fs
-                .remove_empty_dir(&plan.choices.directory.join(repair::DIR))
-                .map_err(location)?;
+            cleanup.retire(plan, cx).map_err(location)?;
         }
         cx.fs.unlock_install();
         let _ = cx.fs.remove_empty_dir(&plan.choices.directory);
@@ -815,18 +815,7 @@ fn commit(tx: Transaction, phase: Phase, journal: HookJournal, cx: &mut Context<
         });
         return;
     }
-    let work = tx.work().to_owned();
     for failure in tx.commit(cx.fs) {
-        if phase == Phase::AfterUninstall
-            && failure.path == work
-            && let Err(e) = cx.fs.defer_uninstall_backup(&work)
-        {
-            cx.events.emit(Event::Warning {
-                phase,
-                plugin: "DeferredCleanup",
-                technical: e.to_string(),
-            });
-        }
         cx.events.emit(Event::Warning {
             phase,
             plugin: "TransactionCleanup",

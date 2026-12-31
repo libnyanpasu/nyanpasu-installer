@@ -204,7 +204,8 @@ pub fn reject_msi(registry: &mut dyn Registry, product: &Product) -> io::Result<
             {
                 continue;
             }
-            let Some(key) = registry.read_key(hive, &format!(r"{ROOT}\{id}"))? else {
+            // A third-party installer can own an inaccessible or malformed key.
+            let Ok(Some(key)) = registry.read_key(hive, &format!(r"{ROOT}\{id}")) else {
                 continue;
             };
             if string(&key, "DisplayName").is_some_and(|v| v.eq_ignore_ascii_case(&product.name))
@@ -347,7 +348,7 @@ pub fn detect_scope(
                     plugin: "InstallRecord",
                     technical: format!("{}: {error}", record_path.display()),
                 });
-                InstallKind::KnownFiles
+                InstallKind::known_files(&bytes)
             }
         }
     } else {

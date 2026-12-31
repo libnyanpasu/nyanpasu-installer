@@ -68,7 +68,7 @@ pub trait Fs: Send {
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove_file(&mut self, path: &Path) -> io::Result<()>;
     fn remove_empty_dir(&mut self, path: &Path) -> io::Result<()>;
-    fn defer_uninstall_backup(&mut self, _work: &Path) -> io::Result<()> {
+    fn defer_uninstall_backup(&mut self, _work: &Path, _name: &str) -> io::Result<()> {
         Ok(())
     }
     fn remove_tree(&mut self, path: &Path) -> io::Result<()>;
@@ -193,6 +193,36 @@ fn purge_completed(fs: &mut dyn Fs, work: &Path) -> io::Result<()> {
     fs.remove_file(&work.join("journal.json"))?;
     fs.remove_file(&work.join("committed"))?;
     fs.remove_tree(work)
+}
+
+/// Include committed backups from earlier updates whose running helpers never exited.
+pub fn defer_committed(fs: &mut dyn Fs, root: &Path, names: &[String]) -> io::Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    for work in fs.children(root)? {
+        let Some(dir) = work
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| s.starts_with(TXN_PREFIX))
+        else {
+            continue;
+        };
+        fs.validate_path(root, dir)?;
+        if !fs.exists(&work.join("committed"))? {
+            continue;
+        }
+        for name in names {
+            if name.contains(['/', '\\']) || validate_relative(name).is_err() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid preserved executable name",
+                ));
+            }
+            fs.defer_uninstall_backup(&work, name)?;
+        }
+    }
+    Ok(())
 }
 
 /// Recover stale transactions before detection/execution. Committed cleanup only warns.

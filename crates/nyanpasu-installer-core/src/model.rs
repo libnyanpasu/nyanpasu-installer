@@ -95,7 +95,14 @@ pub enum InstallKind {
     Recorded(Box<InstallRecord>),
     Nsis,
     /// Corrupt modern record: take over known files, never invoke the bare stub as NSIS.
-    KnownFiles,
+    KnownFiles([u8; 32]),
+}
+
+impl InstallKind {
+    pub fn known_files(bytes: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        Self::KnownFiles(Sha256::digest(bytes).into())
+    }
 }
 
 /// Existing installation selected by scope, never inferred from directory ownership.

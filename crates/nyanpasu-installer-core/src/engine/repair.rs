@@ -73,6 +73,7 @@ impl Payload for RepairFiles {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Cleanup {
+    original: Option<[u8; 32]>,
     instance: String,
     sid: String,
     pub final_files: Vec<String>,
@@ -81,7 +82,14 @@ pub(super) struct Cleanup {
     pub remove_data: bool,
     pub after_done: bool,
 }
+fn fingerprint(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
 impl Cleanup {
+    pub fn matches_original(&self, bytes: Option<&[u8]>) -> bool {
+        (self.after_done && bytes.is_none()) || self.original == bytes.map(fingerprint)
+    }
     pub fn load(plan: &Plan, cx: &mut Context<'_>) -> io::Result<Option<Self>> {
         let key = cx
             .registry
@@ -125,7 +133,16 @@ impl Cleanup {
             }
             // Never execute a task only because it appeared in persisted JSON.
             // Fresh probes revalidate SCM, Run and protocol owners on every retry.
-            saved.machine.retain(|t| scratch.machine.contains(t));
+            // An absent SCM entry does not prove cleanup finished. Recheck
+            // the configured service in the broker even if the ACL is gone.
+            if saved.machine.iter().any(|t| {
+                matches!(t, Task::RemoveService { .. }) && scratch.service.as_ref() != Some(t)
+            }) {
+                return Err(io::Error::other("pending service identity changed"));
+            }
+            saved
+                .machine
+                .retain(|t| scratch.machine.contains(t) || scratch.service.as_ref() == Some(t));
             saved.user.retain(|t| scratch.user.contains(t));
             return Ok(saved);
         }
@@ -142,6 +159,11 @@ impl Cleanup {
             final_files.push(plan.existing.as_ref().unwrap().main_binary.clone());
         }
         Ok(Self {
+            original: cx
+                .fs
+                .read_file(&plan.choices.directory.join(transaction::RECORD_NAME))?
+                .as_deref()
+                .map(fingerprint),
             final_files,
             instance,
             sid,
@@ -206,4 +228,120 @@ impl Cleanup {
             &self.value()?,
         )
     }
+}
+
+/// Last checkpoint survives removal of the ARP key. Never replay cleanup
+/// tasks from disk, and never delete a replacement file on a later run.
+const RETIRED: &str = ".nyanpasu-repair/retired.json";
+#[derive(Serialize, Deserialize)]
+struct Retirement {
+    instance: String,
+    sid: String,
+    stub: [u8; 32],
+    record: [u8; 32],
+}
+
+fn digest_file(
+    fs: &mut dyn transaction::Fs,
+    root: &std::path::Path,
+    path: &str,
+) -> io::Result<Option<[u8; 32]>> {
+    fs.validate_path(root, path)?;
+    Ok(fs.read_file(&root.join(path))?.as_deref().map(fingerprint))
+}
+
+impl Retirement {
+    fn load(
+        fs: &mut dyn transaction::Fs,
+        root: &std::path::Path,
+        identifier: &str,
+        scope: crate::Scope,
+    ) -> io::Result<Option<Self>> {
+        fs.validate_path(root, RETIRED)?;
+        let Some(bytes) = fs.read_file(&root.join(RETIRED))? else {
+            return Ok(None);
+        };
+        let retired: Self = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        if retired.instance != InstallRecord::instance_id(identifier, scope, root)
+            || fs.exists(&root.join(transaction::RECORD_NAME))?
+            || fs.exists(&root.join("uninstall.exe"))?
+            || digest_file(fs, root, STUB)?.is_some_and(|h| h != retired.stub)
+            || digest_file(fs, root, RECORD)?.is_some_and(|h| h != retired.record)
+        {
+            return Err(io::Error::other("retired installation changed"));
+        }
+        Ok(Some(retired))
+    }
+}
+
+/// A still-runnable repair stub may resume after the ARP key disappeared.
+pub fn retired_entry(
+    fs: &mut dyn transaction::Fs,
+    root: &std::path::Path,
+    identifier: &str,
+    scope: crate::Scope,
+) -> io::Result<bool> {
+    Ok(Retirement::load(fs, root, identifier, scope)?.is_some()
+        && fs.exists(&root.join(STUB))?
+        && fs.exists(&root.join(RECORD))?)
+}
+
+impl Cleanup {
+    pub fn retire(&self, plan: &Plan, cx: &mut Context<'_>) -> io::Result<()> {
+        let root = &plan.choices.directory;
+        let retired = Retirement {
+            instance: self.instance.clone(),
+            sid: self.sid.clone(),
+            stub: digest_file(cx.fs, root, STUB)?.ok_or(io::ErrorKind::NotFound)?,
+            record: digest_file(cx.fs, root, RECORD)?.ok_or(io::ErrorKind::NotFound)?,
+        };
+        cx.fs.validate_path(root, RETIRED)?;
+        cx.fs.write_file(
+            &root.join(RETIRED),
+            &mut serde_json::to_vec(&retired)
+                .map_err(io::Error::other)?
+                .as_slice(),
+        )?;
+        finish_retirement(plan, cx).map(|_| ())
+    }
+}
+
+pub(super) fn finish_retirement(plan: &Plan, cx: &mut Context<'_>) -> io::Result<bool> {
+    let root = &plan.choices.directory;
+    let product = &plan.manifest.product;
+    let scope = plan.choices.scope;
+    let Some(retired) = Retirement::load(cx.fs, root, &product.identifier, scope)? else {
+        return Ok(false);
+    };
+    if retired.sid
+        != cx
+            .registry
+            .interactive_account()
+            .or_else(|_| cx.registry.account())?
+    {
+        return Err(io::Error::other("retired cleanup account mismatch"));
+    }
+    let key = uninstall_key(product);
+    if cx.registry.read_key(scope.into(), &key)?.is_some() {
+        let saved = Cleanup::load(plan, cx)?
+            .filter(|s| s.after_done && s.instance == retired.instance && s.sid == retired.sid);
+        if saved.is_none() {
+            return Err(io::Error::other("retired registration changed"));
+        }
+        cx.registry.write_key(scope.into(), &key, None)?;
+    }
+    if let Err(error) =
+        transaction::defer_committed(cx.fs, root, &plan.manifest.plugins.preserve_running)
+    {
+        cx.events.emit(Event::Warning {
+            phase: Phase::AfterUninstall,
+            plugin: "DeferredCleanup",
+            technical: error.to_string(),
+        });
+    }
+    for path in [STUB, RECORD, RETIRED] {
+        cx.fs.remove_file(&root.join(path))?;
+    }
+    cx.fs.remove_empty_dir(&root.join(DIR))?;
+    Ok(true)
 }

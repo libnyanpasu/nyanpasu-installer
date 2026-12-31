@@ -35,6 +35,9 @@ fn parse_storage(bytes: &[u8]) -> io::Result<Vec<String>> {
         data: Option<String>,
     }
     let storage: Storage = serde_yaml_ng::from_slice(bytes).map_err(io::Error::other)?;
+    if storage.config.is_none() && storage.data.is_none() {
+        return Err(io::Error::other("empty storage pointer"));
+    }
     if storage.version != 1 {
         return Err(io::Error::other("unknown storage version"));
     }
@@ -85,12 +88,12 @@ fn open_service(name: &str, access: u32) -> io::Result<Option<ServiceHandle>> {
     unsafe {
         let manager = ServiceHandle(
             OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)
-                .map_err(io::Error::other)?,
+                .map_err(super::os_error)?,
         );
         match OpenServiceW(manager.0, PCWSTR(wide(name).as_ptr()), access) {
             Ok(handle) => Ok(Some(ServiceHandle(handle))),
             Err(e) if e.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Ok(None),
-            Err(e) => Err(io::Error::other(e)),
+            Err(e) => Err(super::os_error(e)),
         }
     }
 }
@@ -108,13 +111,42 @@ fn service_command(name: &str) -> io::Result<Option<String>> {
             std::mem::size_of_val(buffer.as_slice()) as u32,
             &mut needed,
         )
-        .map_err(io::Error::other)?;
+        .map_err(super::os_error)?;
         let command = (*data)
             .lpBinaryPathName
             .to_string()
             .map_err(io::Error::other)?;
         Ok(Some(command))
     }
+}
+// Keep the ownership proof in place while any executable or other file
+// could still be locked. A retry after SCM deletion must recheck this ACL.
+fn remove_service_data(root: &Path) -> io::Result<()> {
+    let mut fs = WindowsFs::default();
+    let config = root.join("config");
+    let acl = config.join("acl.list");
+    for dir in [root, config.as_path()] {
+        for child in fs.children(dir)? {
+            WindowsFs::reject_reparse(&child)?;
+            if crate::integration::same_target(&child, &config)
+                || crate::integration::same_target(&child, &acl)
+            {
+                continue;
+            }
+            if child.is_dir() {
+                fs.remove_tree(&child)?
+            } else {
+                fs.remove_file(&child)?
+            }
+        }
+    }
+    fs.remove_file(&acl)?;
+    fs.remove_empty_dir(&config)?;
+    fs.remove_empty_dir(root)?;
+    if root.try_exists()? {
+        return Err(io::Error::other("service data directory still in use"));
+    }
+    Ok(())
 }
 fn scm_remove(name: &str) -> io::Result<()> {
     let Some(service) = open_service(name, SERVICE_STOP | SERVICE_QUERY_STATUS | 0x10000)? else {
@@ -154,7 +186,7 @@ impl State for WindowsState {
         super::vc_runtime::install(executable)
     }
     fn canonicalize(&mut self, path: &Path) -> io::Result<PathBuf> {
-        dunce::canonicalize(path)
+        WindowsFs::default().normalize(path)
     }
     fn exists(&mut self, path: &Path) -> io::Result<bool> {
         path.try_exists()
@@ -169,7 +201,9 @@ impl State for WindowsState {
         else {
             return Ok(Ownership::Unknown);
         };
-        if owner.sid.is_empty() || commands::shell_user_sid().ok().as_ref() != Some(&owner.sid) {
+        if owner.sid.is_empty()
+            || commands::shell_user_sid().or_else(|_| commands::current_sid())? != owner.sid
+        {
             return Ok(Ownership::Unknown);
         }
         let user = super::registry::user_key(&owner.sid, &owner.arp)?;
@@ -244,7 +278,7 @@ impl State for WindowsState {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        WindowsFs::default().remove_tree(data_dir)?;
+        remove_service_data(data_dir)?;
         Ok(format!(
             "{command}; service stopped/deleted; data directory removed"
         ))
@@ -641,13 +675,93 @@ impl crate::plugins::AuthorizedCleanup for CleanupPermit {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn service_acl_survives_an_incomplete_directory_removal() {
+        use std::{fs, os::windows::fs::OpenOptionsExt};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("service");
+        fs::create_dir_all(root.join("config")).unwrap();
+        let acl = root.join("config/acl.list");
+        fs::write(&acl, b"S-1-2").unwrap();
+        let other = root.join("config/locked");
+        fs::write(&other, b"locked").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(other)
+            .unwrap();
+        assert!(super::remove_service_data(&root).is_err());
+        assert_eq!(fs::read(&acl).unwrap(), b"S-1-2");
+        drop(lock);
+        super::remove_service_data(&root).unwrap();
+        assert!(!root.exists());
+        let denied = windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult();
+        assert_eq!(
+            super::super::os_error(denied.into()).kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
     fn storage_pointer_is_typed_and_versioned() {
         let bytes = b"version: 1\nconfig: 'D:/config'\ndata: 'D:/data'\n";
         assert_eq!(
             super::parse_storage(bytes).unwrap(),
             ["D:/config", "D:/data"]
         );
+        assert!(super::parse_storage(b"version: 1").is_err());
         assert!(super::parse_storage(b"version: 2").is_err());
         assert!(super::parse_storage(b"version: 1\ndata: [broken").is_err());
+    }
+
+    #[test]
+    fn storage_yaml_and_installation_boundaries_guard_real_file_cleanup() {
+        use super::*;
+        use std::fs;
+        let local = KnownFolders.resolve("{LocalAppData}/test").unwrap();
+        let fixture = tempfile::Builder::new()
+            .prefix("nyanpasu-data-test-")
+            .tempdir_in(local.parent().unwrap())
+            .unwrap();
+        let root = fixture.path();
+        let name = root.file_name().unwrap().to_string_lossy();
+        let template = format!("{{LocalAppData}}/{name}");
+        let task = Task::RemoveUserData {
+            installation: root.into(),
+            dirs: vec![format!("{template}/data")],
+            pointer: None,
+            preferences: format!(r"Software\{name}"),
+        };
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::create_dir_all(root.join("data/moved")).unwrap();
+        fs::create_dir_all(root.join(".nyanpasu-repair")).unwrap();
+        fs::write(root.join(".nyanpasu-repair/record.json"), b"repair").unwrap();
+        fs::write(root.join("unrecorded.txt"), b"keep").unwrap();
+        let yaml = root.join("config/storage-location.yaml");
+        let mut lock = WindowsFs::default();
+        lock.lock_install(root).unwrap();
+        for text in [
+            "version: 1\n".into(),
+            format!(
+                "version: 1\ndata: '{}'\n",
+                root.join("data/moved").display()
+            ),
+        ] {
+            fs::write(&yaml, text).unwrap();
+            assert!(
+                system_state::execute(&task, &mut WindowsState)
+                    .unwrap()
+                    .starts_with("preserved:")
+            );
+            assert!(root.join("data/moved").exists());
+        }
+        fs::remove_file(yaml).unwrap();
+        let mut task = task;
+        if let Task::RemoveUserData { dirs, .. } = &mut task {
+            dirs.push(template);
+        }
+        system_state::execute(&task, &mut WindowsState).unwrap();
+        assert!(!root.join("data").exists());
+        assert!(root.join(".nyanpasu-repair/record.json").exists());
+        assert!(root.join("unrecorded.txt").exists());
     }
 }

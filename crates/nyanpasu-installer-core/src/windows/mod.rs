@@ -22,6 +22,14 @@ fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
 fn pc(value: &[u16]) -> PCWSTR {
     PCWSTR(value.as_ptr())
 }
+fn os_error(error: windows::core::Error) -> io::Error {
+    let hr = error.code().0 as u32;
+    if hr >> 16 == 0x8007 {
+        io::Error::from_raw_os_error((hr & 0xffff) as i32)
+    } else {
+        io::Error::other(error)
+    }
+}
 fn win(code: WIN32_ERROR) -> io::Result<()> {
     if code.0 == 0 {
         Ok(())

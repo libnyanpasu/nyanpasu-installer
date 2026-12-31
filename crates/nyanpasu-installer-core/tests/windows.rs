@@ -407,7 +407,7 @@ fn delayed_cli_cleanup_only_removes_the_committed_backup() {
     let work = adapter.work_dir(temp.path()).unwrap();
     let backup = work.join("backup");
     fs::create_dir(&backup).unwrap();
-    let cli = backup.join("nyanpasu-cli.exe");
+    let cli = backup.join("sample-cli.exe");
     fs::write(&cli, b"locked test fixture").unwrap();
     fs::write(work.join("committed"), b"committed").unwrap();
     fs::write(work.join("journal.json"), b"{}").unwrap();
@@ -418,7 +418,12 @@ fn delayed_cli_cleanup_only_removes_the_committed_backup() {
         .share_mode(0)
         .open(&cli)
         .unwrap();
-    adapter.defer_uninstall_backup(&work).unwrap();
+    nyanpasu_installer_core::transaction::defer_committed(
+        &mut adapter,
+        temp.path(),
+        &["sample-cli.exe".into()],
+    )
+    .unwrap();
     drop(lock);
     let deadline = Instant::now() + Duration::from_secs(25);
     while work.exists() && Instant::now() < deadline {
