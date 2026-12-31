@@ -47,17 +47,21 @@ pub struct FileSpec {
 }
 
 /// Runtime dependency source; embedded bootstrapper remains an auxiliary payload entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, strum::EnumIter)]
 pub enum WebViewMode {
     Embed,
     Download,
     Fixed,
+    None,
 }
 
 /// Built-in plugin configuration, provided by the bundle/composition root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginOptions {
     pub processes: Vec<String>,
+    pub preserve_running: Vec<String>,
+    pub license_name: Option<String>,
+    pub cli_path: bool,
     pub graceful: Vec<String>,
     pub graceful_timeout_ms: u64,
     pub system_proxy: nyanpasu_installer_format::manifest::SystemProxyOptions,
@@ -91,7 +95,14 @@ pub enum InstallKind {
     Recorded(Box<InstallRecord>),
     Nsis,
     /// Corrupt modern record: take over known files, never invoke the bare stub as NSIS.
-    KnownFiles,
+    KnownFiles([u8; 32]),
+}
+
+impl InstallKind {
+    pub fn known_files(bytes: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        Self::KnownFiles(Sha256::digest(bytes).into())
+    }
 }
 
 /// Existing installation selected by scope, never inferred from directory ownership.
@@ -119,7 +130,7 @@ pub struct Choices {
     pub scope: Scope,
     pub directory: PathBuf,
     pub maintenance: Maintenance,
-    pub desktop_shortcut: bool,
+    pub options: crate::options::Options,
     pub remove_data: bool,
     pub launch_after: bool,
     pub language: String,
@@ -158,6 +169,9 @@ impl PluginOptions {
     ) -> Self {
         Self {
             processes: options.processes.names.clone(),
+            preserve_running: options.processes.preserve_running.clone(),
+            license_name: options.integrations.license_name.clone(),
+            cli_path: options.integrations.cli_path,
             graceful: options.processes.graceful.clone(),
             graceful_timeout_ms: options.processes.graceful_timeout_ms,
             system_proxy: options.system_proxy.clone(),
@@ -175,6 +189,7 @@ impl PluginOptions {
         InstallerOptions {
             processes: ProcessOptions {
                 names: self.processes.clone(),
+                preserve_running: self.preserve_running.clone(),
                 graceful: self.graceful.clone(),
                 graceful_timeout_ms: self.graceful_timeout_ms,
             },
@@ -186,6 +201,8 @@ impl PluginOptions {
             },
             integrations: IntegrationOptions {
                 run_value: self.run_value.clone(),
+                license_name: self.license_name.clone(),
+                cli_path: self.cli_path,
                 protocols: self.protocols.clone(),
             },
         }
@@ -237,6 +254,7 @@ impl TryFrom<&nyanpasu_installer_format::InstallManifest> for Manifest {
                     match m.webview2 {
                         WebView2Mode::Embed => WebViewMode::Embed,
                         WebView2Mode::Download => WebViewMode::Download,
+                        WebView2Mode::None => WebViewMode::None,
                         WebView2Mode::Fixed => WebViewMode::Fixed,
                     },
                 )

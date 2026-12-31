@@ -68,10 +68,9 @@ fixture and installer log remain available for inspection. Never substitute a re
 product identity or a real installation directory. ARM64 is built, not executed on
 the x64 host. Network, service and elevated execution belong to the Sandbox checks.
 
-On this host, the installed nightly's prebuilt ARM64 standard library causes a rustc
-metadata ICE (`STR_SENTINEL` / NEON attributes), including with a clean target directory.
-Building the same nightly's installed sources succeeds without changing the toolchain:
+Build ARM64 with the pinned stable compiler and the standard target.
 
 ```powershell
-cargo build -p nyanpasu-installer --release --target aarch64-pc-windows-msvc '-Zbuild-std=std,panic_abort' --target-dir target/card-c-arm64-std --config "build.rustc-wrapper=''"
+rustup target add aarch64-pc-windows-msvc
+cargo build -p nyanpasu-installer --locked --release --target aarch64-pc-windows-msvc
 ```

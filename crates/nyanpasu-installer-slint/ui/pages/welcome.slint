@@ -51,7 +51,7 @@ export component WelcomePage inherits Rectangle {
             spacing: 4px;
             Dim {
                 foreground: Palette.foreground;
-                text: @tr("By installing, you agree to the GNU GPL v3.0 license");
+                text: @tr("By installing, you agree to the license") + (ViewState.license-name == "" ? "" : " (" + ViewState.license-name + ")");
                 horizontal-alignment: center;
             }
             Link {

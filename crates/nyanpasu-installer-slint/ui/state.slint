@@ -2,6 +2,7 @@ import { Fluent } from "@nyanpasu-slint";
 import { Page, Existing, Step } from "types.slint";
 
 // Snapshot properties and local, editable UI state.
+export struct HookChoice { id:string, label:string, active:bool, locked:bool }
 export global ViewState {
     in property <Page> page;
     in property <string> version;
@@ -17,7 +18,7 @@ export global ViewState {
     in property <bool> can-directory;
     in property <bool> location-locked;
     in property <bool> directory-unwritable;
-    in property <bool> can-desktop;
+    in property <bool> can-option;
     in property <bool> can-launch;
     in property <bool> can-remove;
     in property <bool> can-cancel;
@@ -42,7 +43,9 @@ export global ViewState {
     in property <string> install-dir-shown;
     // A quick install waits for the user to confirm the location.
     in-out property <bool> confirming-location;
-    in-out property <bool> desktop-shortcut: true;
+    in property <bool> show-storage-hint;
+    in property <[HookChoice]> options;
+    in property <string> license-name;
     // Maintenance
     in property <string> installed-version;
     in property <Existing> existing;
@@ -105,7 +108,7 @@ export global ViewCallbacks {
     callback scope-selected(bool);
     callback directory-edited(string);
     callback maintenance-selected(int);
-    callback desktop-changed(bool);
+    callback option-changed(string,bool);
     callback launch-changed(bool);
     callback remove-changed(bool);
     // Where the finished page keeps the logo (x, y, size; size 0 once it is

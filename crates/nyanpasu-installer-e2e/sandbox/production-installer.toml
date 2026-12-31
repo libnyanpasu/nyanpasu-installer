@@ -1,11 +1,12 @@
 # Real identity. Packaging input only; NEVER execute the result on the host.
 [processes]
-names = ['Clash Nyanpasu.exe', 'clash.exe', 'clash-rs.exe', 'clash-rs-alpha.exe', 'mihomo.exe', 'mihomo-alpha.exe', 'meow.exe', 'meow-alpha.exe']
+preserve-running = ['nyanpasu-cli.exe']
+names = ['Clash Nyanpasu.exe', 'clash-nyanpasu.exe', 'clash.exe', 'clash-rs.exe', 'clash-rs-alpha.exe', 'mihomo.exe', 'mihomo-alpha.exe', 'meow.exe', 'meow-alpha.exe']
 graceful = ['Clash Nyanpasu.exe']
 graceful-timeout-ms = 10000
 
 [system-proxy]
-servers = ['127.0.0.1:*']
+servers = []
 pac-url-prefixes = []
 
 [service]
@@ -14,9 +15,11 @@ path = '{ProgramData}/nyanpasu-service/data/nyanpasu-service.exe'
 data-dir = '{ProgramData}/nyanpasu-service'
 
 [app-data]
-dirs = ['{AppData}/moe.elaina.clash.nyanpasu', '{LocalAppData}/moe.elaina.clash.nyanpasu', '{AppData}/Clash Nyanpasu', '{LocalAppData}/Clash Nyanpasu']
+dirs = ['{AppData}/moe.elaina.clash.nyanpasu', '{LocalAppData}/moe.elaina.clash.nyanpasu', '{AppData}/Clash Nyanpasu', '{LocalAppData}/Clash Nyanpasu/data']
 dir-pointer = { key = 'Software\Clash Nyanpasu', value = 'AppDir' }
 
 [integrations]
+cli-path = true
+license-name = 'GNU GPL v3.0'
 run-value = 'Clash Nyanpasu'
 protocols = ['clash', 'clash-nyanpasu']

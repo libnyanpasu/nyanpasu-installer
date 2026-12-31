@@ -51,12 +51,6 @@ msgstr "Install {}"
 msgid "Version {}"
 msgstr "Version {}"
 
-msgid "By installing, you agree to the GNU GPL v3.0 license"
-msgstr "By installing, you agree to the GNU GPL v3.0 license"
-
-msgid "GNU GPL v3.0 license"
-msgstr "GNU GPL v3.0 license"
-
 msgid "Install for"
 msgstr "Install for"
 
@@ -359,3 +353,18 @@ msgstr "Confirm the install location"
 
 msgid "Change location"
 msgstr "Change location"
+
+msgid "Add the CLI to PATH"
+msgstr "Add the CLI to PATH"
+
+msgid "Create a Start menu shortcut"
+msgstr "Create a Start menu shortcut"
+
+msgid "Start automatically at sign-in"
+msgstr "Start automatically at sign-in"
+
+msgid "Folders relocated using storage-location.yaml will be kept."
+msgstr "Folders relocated using storage-location.yaml will be kept."
+
+msgid "By installing, you agree to the license"
+msgstr "By installing, you agree to the license"

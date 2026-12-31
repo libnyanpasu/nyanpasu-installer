@@ -16,6 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use strum::IntoEnumIterator;
 use tempfile::TempDir;
 
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -141,7 +142,7 @@ impl Fixture {
         }
         fixture.assert_safe();
         assert!(fixture.key().is_none(), "random identity already installed");
-        for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
+        for location in ShortcutLocation::iter() {
             assert!(
                 fixture.link(location).is_none(),
                 "random shortcut already exists"
@@ -178,6 +179,7 @@ impl Fixture {
             fixture.path("WebView2/test-runtime.txt"),
             b"Fixed runtime placeholder; never executed",
         );
+        fs::copy(fake_app, fixture.path("WebView2/msedgewebview2.exe")).unwrap();
         write(fixture.path("test.ico"), icon());
         fs::create_dir_all(fixture.path("temp")).unwrap();
         fixture
@@ -216,7 +218,7 @@ impl Fixture {
             .unwrap(),
         );
         pack(&PackArgs {
-            tauri_config: self.path("tauri.conf.json"),
+            tauri_config: Some(self.path("tauri.conf.json")),
             config: vec![self.path("override.json")],
             installer_config: self.path("installer.toml"),
             target: TARGET.into(),
@@ -258,6 +260,7 @@ impl Fixture {
             nyanpasu_installer_format::InstallRecord::from_manifest(
                 payload.manifest(),
                 Scope::CurrentUser,
+                &self.install,
             )
             .unwrap()
         };
@@ -379,7 +382,7 @@ impl Fixture {
                     "/t",
                     "REG_SZ",
                     "/d",
-                    "test-only",
+                    &format!("\"{}\"", self.install.join(&self.binary).display()),
                     "/f"
                 ])
                 .output()
@@ -484,7 +487,7 @@ impl Drop for Fixture {
         }
         let _ = WindowsRegistry.remove_value(Hive::CurrentUser, RUN_KEY, &self.name);
         let _ = WindowsRegistry.remove_value(Hive::CurrentUser, APPROVED_KEY, &self.name);
-        for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
+        for location in ShortcutLocation::iter() {
             let _ = WindowsShell::default().write_shortcut(
                 Scope::CurrentUser,
                 location,
@@ -581,7 +584,7 @@ pub fn prepare_sandbox() {
         .unwrap(),
     );
     let package = pack(&PackArgs {
-        tauri_config: case.path("clash-tauri.conf.json"),
+        tauri_config: Some(case.path("clash-tauri.conf.json")),
         config: vec![case.path("sandbox-override.json")],
         installer_config: case.path("installer.toml"),
         target: TARGET.into(),

@@ -7,7 +7,7 @@ mod shell;
 mod webview;
 pub use commands::{WindowsCommands, WindowsElevation, is_elevated, wait_for_pid};
 pub use filesystem::{FileLog, WindowsEnvironment, WindowsFs};
-pub use processes::WindowsProcesses;
+pub use processes::{WindowsProcesses, parent_image};
 pub use registry::WindowsRegistry;
 pub use shell::{KnownFolders, WindowsShell};
 use std::{ffi::OsStr, io, os::windows::ffi::OsStrExt};
@@ -21,6 +21,14 @@ fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
 }
 fn pc(value: &[u16]) -> PCWSTR {
     PCWSTR(value.as_ptr())
+}
+fn os_error(error: windows::core::Error) -> io::Error {
+    let hr = error.code().0 as u32;
+    if hr >> 16 == 0x8007 {
+        io::Error::from_raw_os_error((hr & 0xffff) as i32)
+    } else {
+        io::Error::other(error)
+    }
 }
 fn win(code: WIN32_ERROR) -> io::Result<()> {
     if code.0 == 0 {
@@ -51,3 +59,14 @@ mod vc_runtime;
 pub use vc_runtime::WindowsVcRuntime;
 
 mod download;
+
+pub(crate) fn short_image(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    let mut buf = vec![0; 32768];
+    let len = unsafe { GetShortPathNameW(pc(&wide(path)), Some(&mut buf)) } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    let short = String::from_utf16(&buf[..len]).ok()?;
+    (!short.eq_ignore_ascii_case(&path.to_string_lossy())).then(|| short.into())
+}

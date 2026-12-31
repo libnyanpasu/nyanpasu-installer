@@ -21,8 +21,10 @@ pub const BANNER_HEIGHT: f32 = 48.0;
 /// Logical client size in DIPs.
 pub const WINDOW_SIZE: (f32, f32) = (640.0, 480.0);
 
+pub use strum::VariantArray;
+
 /// Wizard pages shared by all PoCs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::VariantArray)]
 pub enum Page {
     Welcome,
     Options,

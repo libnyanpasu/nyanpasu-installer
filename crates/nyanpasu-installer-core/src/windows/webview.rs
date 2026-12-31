@@ -1,4 +1,4 @@
-use super::{WindowsCommands, WindowsRegistry};
+use super::WindowsRegistry;
 use crate::{
     detect::{Hive, Registry, Value},
     download::Download,
@@ -64,14 +64,49 @@ impl WebView for WindowsWebView {
                 DependencyKind::WebView2,
                 events,
             )?,
-            WebViewMode::Fixed => unreachable!(),
+            WebViewMode::Fixed | WebViewMode::None => unreachable!(),
         }
         self.directory = Some(dir);
         Ok(path)
     }
-    fn install(&mut self, path: &Path) -> io::Result<()> {
-        use crate::plugins::{Commands, RunAs};
-        let code = WindowsCommands.run(path, &["/silent", "/install"], RunAs::Current)?;
+    fn install(&mut self, path: &Path, events: &mut dyn Events) -> io::Result<()> {
+        use std::{
+            os::windows::process::CommandExt,
+            time::{Duration, Instant},
+        };
+        events.emit(crate::Event::Dependency {
+            kind: crate::events::DependencyKind::WebView2,
+            state: crate::events::DependencyState::Verifying,
+        });
+        let _verified = super::vc_runtime::verify_microsoft(path)?;
+        if events.cancelled() {
+            return Err(io::Error::other("WebView2 cancelled"));
+        }
+        events.emit(crate::Event::Dependency {
+            kind: crate::events::DependencyKind::WebView2,
+            state: crate::events::DependencyState::Installing,
+        });
+        let mut child = std::process::Command::new(path)
+            .args(["/silent", "/install"])
+            .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+            .spawn()?;
+        let start = Instant::now();
+        let code = loop {
+            if let Some(status) = child.try_wait()? {
+                break status.code().unwrap_or(-1);
+            }
+            let cancelled = events.cancelled();
+            if cancelled || start.elapsed() >= Duration::from_secs(600) {
+                child.kill()?;
+                child.wait()?;
+                return Err(io::Error::other(if cancelled {
+                    "WebView2 cancelled"
+                } else {
+                    "WebView2 timed out after 600s"
+                }));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        };
         if code != 0 {
             return Err(io::Error::other(format!(
                 "WebView2 bootstrapper exited with {code}"

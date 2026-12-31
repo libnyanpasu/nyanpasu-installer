@@ -71,6 +71,54 @@ impl WindowsFs {
     }
 }
 impl Fs for WindowsFs {
+    fn defer_uninstall_backup(&mut self, work: &Path, name: &str) -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        if name.contains(['/', '\\']) || crate::transaction::validate_relative(name).is_err() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let cli = work.join("backup").join(name);
+        Self::reject_reparse(&cli)?;
+        if !cli.try_exists()? || !work.join("committed").try_exists()? {
+            return Ok(());
+        }
+        // Only the locked CLI, journal and empty parents. Never recursively delete.
+        let ps = PathBuf::from(
+            std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?,
+        )
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let script = r#"
+$work=$env:NYANPASU_COMMITTED_WORK
+$backup=Join-Path $work 'backup'
+$cli=Join-Path $backup $env:NYANPASU_BACKUP_NAME
+$marker=Join-Path $work 'committed'
+while ([IO.File]::Exists($marker) -and [IO.File]::Exists($cli)) {
+    try { [IO.File]::Delete($cli); break } catch { Start-Sleep -Seconds 2 }
+}
+if ([IO.File]::Exists($marker) -and ![IO.File]::Exists($cli)) {
+    try {
+        [IO.Directory]::Delete($backup)
+        [IO.File]::Delete((Join-Path $work 'journal.json'))
+        [IO.File]::Delete($marker)
+        [IO.Directory]::Delete($work)
+        [IO.Directory]::Delete((Split-Path -Parent $work))
+    } catch {}
+}
+"#;
+        std::process::Command::new(ps)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .env("NYANPASU_COMMITTED_WORK", work)
+            .env("NYANPASU_BACKUP_NAME", name)
+            .creation_flags(0x08000000)
+            .spawn()?;
+        Ok(())
+    }
     fn lock_install(&mut self, root: &Path) -> io::Result<()> {
         use std::os::windows::fs::OpenOptionsExt;
         Self::reject_reparse(root)?;
@@ -196,13 +244,21 @@ impl Fs for WindowsFs {
     fn remove_tree(&mut self, path: &Path) -> io::Result<()> {
         Self::reject_reparse(path)?;
         // Never follow a reparse child while deleting a configured data/work directory.
+        // Continue past locked backups so only the running helpers remain.
+        let mut failure = None;
         for child in self.children(path)? {
             Self::reject_reparse(&child)?;
-            if child.is_dir() {
-                self.remove_tree(&child)?;
+            let result = if child.is_dir() {
+                self.remove_tree(&child)
             } else {
-                self.remove_file(&child)?;
+                self.remove_file(&child)
+            };
+            if let Err(error) = result {
+                failure.get_or_insert(error);
             }
+        }
+        if let Some(error) = failure {
+            return Err(error);
         }
         missing(fs::remove_dir(path)).map(|_| ())
     }

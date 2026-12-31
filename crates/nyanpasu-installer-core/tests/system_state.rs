@@ -16,6 +16,7 @@ struct Fake {
     proxy: ProxyState,
     flags: Vec<u32>,
     dirs: Vec<String>,
+    ownership: Option<Ownership>,
     service: bool,
     paths: bool,
     services_removed: Vec<String>,
@@ -45,6 +46,9 @@ impl Registry for Fake {
     }
 }
 impl State for Fake {
+    fn data_root(&mut self, _: &str) -> io::Result<PathBuf> {
+        Ok("C:/Users/Example/data".into())
+    }
     fn install_vc_runtime(&mut self, _: &Path) -> io::Result<i32> {
         unreachable!()
     }
@@ -56,6 +60,9 @@ impl State for Fake {
     }
     fn exists(&mut self, _: &Path) -> io::Result<bool> {
         Ok(self.paths)
+    }
+    fn service_ownership(&mut self, _: &Task) -> io::Result<Ownership> {
+        Ok(self.ownership.unwrap_or(Ownership::Exclusive))
     }
     fn service_exists(&mut self, _: &str) -> io::Result<bool> {
         Ok(self.service)
@@ -79,17 +86,12 @@ impl State for Fake {
 #[test]
 fn proxy_ownership_flags_pac_and_mixed_protocols() {
     let options = SystemProxyOptions {
-        servers: vec!["127.0.0.1:*".into()],
+        servers: vec!["127.0.0.1:7890".into(), "127.0.0.1:*".into()],
         pac_url_prefixes: vec!["https://owned.example/pac/".into()],
     };
     for (server, flags, url, expected) in [
         ("127.0.0.1:7890", PROXY | DIRECT, "", Some(DIRECT)),
-        (
-            "127.0.0.1:45213",
-            PROXY | AUTO_DETECT,
-            "",
-            Some(DIRECT | AUTO_DETECT),
-        ),
+        ("127.0.0.1:45213", PROXY | AUTO_DETECT, "", None),
         ("10.0.0.1:3128", PROXY, "", None),
         ("127.0.0.1:abc", PROXY, "", None),
         ("127.0.0.1:0", PROXY, "", None),
@@ -143,14 +145,14 @@ fn proxy_ownership_flags_pac_and_mixed_protocols() {
     );
 }
 #[test]
-fn protocols_are_owned_by_exact_executable_or_identifier_and_rechecked() {
+fn protocols_are_owned_by_exact_executable_not_identifier_and_rechecked() {
     for hive in [Hive::CurrentUser, Hive::LocalMachine] {
         for (command, id, owned) in [
             (r#""C:\Apps\Test.exe" "%1""#, "foreign", true),
             (r#""c:\apps\TEST.exe" "%1""#, "foreign", true),
             (r#""C:\Other\Test.exe" "%1""#, "foreign", false),
             (r#""C:\Apps\Test.exe.other" "%1""#, "foreign", false),
-            (r#""C:\Other\Test.exe" "%1""#, "URL:test.app", true),
+            (r#""C:\Other\Test.exe" "%1""#, "URL:test.app", false),
         ] {
             let mut fake = Fake::default();
             let key = r"Software\Classes\test";
@@ -175,12 +177,27 @@ fn protocols_are_owned_by_exact_executable_or_identifier_and_rechecked() {
     }
 }
 #[test]
-fn batch_detects_service_without_executable_and_all_four_autostart_values() {
+fn batch_detects_service_without_executable_and_autostart_pairs() {
     let task = Task::RemoveService {
+        owner: ServiceOwner {
+            directory: "test".into(),
+            sid: "S-1".into(),
+            arp: "test".into(),
+            scope: Default::default(),
+        },
         name: "test-service".into(),
         executable: "missing.exe".into(),
         data_dir: "data".into(),
     };
+    let mut residue = Fake {
+        paths: true,
+        ownership: Some(Ownership::Unknown),
+        ..Fake::default()
+    };
+    assert!(execute(&task, &mut residue).is_err());
+    assert!(residue.services_removed.is_empty());
+    residue.paths = false;
+    assert!(execute(&task, &mut residue).is_ok());
     for (service, paths) in [(false, false), (true, false), (false, true)] {
         let mut fake = Fake {
             service,
@@ -191,26 +208,25 @@ fn batch_detects_service_without_executable_and_all_four_autostart_values() {
     }
     let machine = integration_tasks(Some("Test"), &[], Path::new("test.exe"), "id", true);
     let user = integration_tasks(Some("Test"), &[], Path::new("test.exe"), "id", false);
-    assert_eq!(machine.len() + user.len(), 4);
+    assert_eq!(machine.len() + user.len(), 3);
     assert!(machine.iter().all(Task::privileged));
     assert!(user.iter().all(|t| !t.privileged()));
     let mut fake = Fake::default();
     for t in machine.iter().chain(&user) {
-        if let Task::RemoveValue { hive, key, value } = t {
+        if let Task::RemoveAutorun { hive, value, .. } = t {
             fake.keys.insert(
-                (*hive, key.clone()),
+                (*hive, RUN.into()),
                 [
-                    (
-                        value.clone(),
-                        Value::Raw {
-                            kind: 3,
-                            bytes: vec![2; 12],
-                        },
-                    ),
+                    (value.clone(), Value::String("other.exe".into())),
                     ("foreign".into(), Value::String("keep".into())),
                 ]
                 .into(),
             );
+            assert!(!pending(t, &mut fake).unwrap());
+            fake.keys
+                .get_mut(&(*hive, RUN.into()))
+                .unwrap()
+                .insert(value.clone(), Value::String("test.exe".into()));
         }
         assert!(pending(t, &mut fake).unwrap());
         execute(t, &mut fake).unwrap();
@@ -227,6 +243,7 @@ fn custom_data_pointer_target_is_never_recursively_deleted() {
     );
     let result = execute(
         &Task::RemoveUserData {
+            installation: "C:/Programs/App".into(),
             dirs: vec!["{AppData}/Test".into()],
             pointer: Some(DirPointer {
                 key: "Software/Test".into(),
@@ -239,7 +256,7 @@ fn custom_data_pointer_target_is_never_recursively_deleted() {
     .unwrap();
     assert!(result.contains("C:/Users/important"));
     assert_eq!(fake.dirs, ["{AppData}/Test"]);
-    assert!(fake.keys.is_empty());
+    assert!(fake.keys.values().all(|k| !k.contains_key("AppDir")));
 }
 #[test]
 fn user_and_machine_contexts_choose_correct_dispatch() {
@@ -296,11 +313,12 @@ fn protocol_paths_resolve_aliases_and_fall_back_only_on_resolution_failure() {
             "{target} / {executable}"
         );
         if owned {
-            fake.canonical.clear();
             execute(
-                &Task::RemoveOwnedProtocol {
+                &Task::RemoveProtocol {
                     hive: Hive::CurrentUser,
                     key: key.into(),
+                    executable: executable.into(),
+                    identifier: "test.app".into(),
                 },
                 &mut fake,
             )
@@ -308,4 +326,76 @@ fn protocol_paths_resolve_aliases_and_fall_back_only_on_resolution_failure() {
             assert!(fake.keys.is_empty());
         }
     }
+}
+
+#[test]
+fn service_requires_an_exclusive_sid_and_matching_scm_app_dir() {
+    let owner = ServiceOwner {
+        directory: r"C:\Program Files\Example".into(),
+        sid: "S-1-2".into(),
+        arp: "test".into(),
+        scope: Default::default(),
+    };
+    let exe = Path::new(r"C:\ProgramData\svc.exe");
+    let spaced = ServiceOwner {
+        directory: r"C:\Program -- Files\Example".into(),
+        ..owner.clone()
+    };
+    assert_eq!(
+        service_owner(
+            r#"C:\ProgramData\svc.exe server --nyanpasu-app-dir="C:\Program -- Files\Example" --service"#,
+            exe,
+            &spaced,
+            "S-1-2"
+        ),
+        Ownership::Exclusive
+    );
+    for cmd in [
+        r#"C:\ProgramData\svc.exe server --nyanpasu-app-dir "C:\Program Files\Example" --service"#,
+        r#""\\?\C:\ProgramData\svc.exe" server --nyanpasu-app-dir C:\Program Files\Example --service"#,
+    ] {
+        assert_eq!(
+            service_owner(cmd, exe, &owner, "S-1-2"),
+            Ownership::Exclusive
+        );
+        assert_eq!(
+            service_owner(cmd, exe, &owner, "S-1-2\nS-1-3"),
+            Ownership::Shared
+        );
+        assert_eq!(service_owner(cmd, exe, &owner, ""), Ownership::Unknown);
+        assert_eq!(
+            service_owner(&cmd.replace("Example", "Other"), exe, &owner, "S-1-2"),
+            Ownership::Foreign
+        );
+    }
+}
+
+#[test]
+fn overlapping_app_dir_preserves_pointer_and_default_tree() {
+    let mut fake = Fake::default();
+    let key = (Hive::CurrentUser, "Software/Test".into());
+    fake.keys.insert(
+        key.clone(),
+        [(
+            "appDIR".into(),
+            Value::String("C:/Users/Example/Data/relocated".into()),
+        )]
+        .into(),
+    );
+    let result = execute(
+        &Task::RemoveUserData {
+            installation: "C:/Programs/App".into(),
+            dirs: vec!["{AppData}/Test".into()],
+            pointer: Some(DirPointer {
+                key: key.1.clone(),
+                value: "AppDir".into(),
+            }),
+            preferences: "Software/Test".into(),
+        },
+        &mut fake,
+    )
+    .unwrap();
+    assert!(result.starts_with("preserved:"));
+    assert!(fake.dirs.is_empty());
+    assert!(fake.keys[&key].contains_key("appDIR"));
 }

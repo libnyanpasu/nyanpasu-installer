@@ -436,7 +436,9 @@ fn wire(view: &View, commands: &Commands) {
                 .$callback(move |value| commands.send(move |c| c.$method(value)));
         }};
     }
-    choice!(on_desktop_changed, set_desktop_shortcut);
+    let options = commands.clone();
+    w.global::<ui::ViewCallbacks>()
+        .on_option_changed(move |id, on| options.send(move |c| c.set_option(id.to_string(), on)));
     choice!(on_launch_changed, set_launch_after);
     choice!(on_remove_changed, set_remove_data);
     let language_commands = commands.clone();

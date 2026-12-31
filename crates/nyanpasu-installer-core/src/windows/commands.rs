@@ -254,8 +254,33 @@ impl Commands for WindowsCommands {
     ) -> io::Result<()> {
         spawn_unelevated(executable, raw_arguments, directory).map(|_| ())
     }
+    fn authorize_cleanup(
+        &mut self,
+        tasks: Vec<crate::system_state::Task>,
+    ) -> io::Result<Box<dyn crate::plugins::AuthorizedCleanup>> {
+        super::system_state::authorize(tasks)
+    }
+    fn may_stop_service(&mut self, task: &crate::system_state::Task) -> io::Result<bool> {
+        use crate::system_state::{Ownership, State, Task};
+        let mut state = super::system_state::WindowsState;
+        Ok(
+            matches!(task,Task::RemoveService{name,..} if state.service_exists(name)?)
+                && state.service_ownership(task)? == Ownership::Exclusive,
+        )
+    }
     fn task_pending(&mut self, task: &crate::system_state::Task) -> io::Result<bool> {
-        crate::system_state::pending(task, &mut super::system_state::WindowsState)
+        match crate::system_state::pending(task, &mut super::system_state::WindowsState) {
+            // Service ACLs may be admin-readable only. The privileged broker must
+            // validate the SID, owner and ImagePath itself before removing anything.
+            Err(e)
+                if matches!(task, crate::system_state::Task::RemoveService { .. })
+                    && !is_elevated()
+                    && e.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                Ok(true)
+            }
+            status => status,
+        }
     }
     fn tasks(
         &mut self,
@@ -295,10 +320,6 @@ pub(crate) fn has_unelevated_shell() -> io::Result<bool> {
 /// SID of the interactive shell, which can differ from an over-the-shoulder
 /// administrator's account. Only used to grant access to a private task copy.
 pub(crate) fn shell_user_sid() -> io::Result<String> {
-    use windows::Win32::{
-        Foundation::{HLOCAL, LocalFree},
-        Security::{Authorization::ConvertSidToStringSidW, TOKEN_USER, TokenUser},
-    };
     unsafe {
         let shell = GetShellWindow();
         if shell.is_invalid() {
@@ -307,8 +328,20 @@ pub(crate) fn shell_user_sid() -> io::Result<String> {
         let mut pid = 0;
         GetWindowThreadProcessId(shell, Some(&mut pid));
         let process = OwnedHandle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?);
+        token_sid(process.0)
+    }
+}
+pub(crate) fn current_sid() -> io::Result<String> {
+    token_sid(unsafe { windows::Win32::System::Threading::GetCurrentProcess() })
+}
+fn token_sid(process: HANDLE) -> io::Result<String> {
+    use windows::Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        Security::{Authorization::ConvertSidToStringSidW, TOKEN_USER, TokenUser},
+    };
+    unsafe {
         let mut token = HANDLE::default();
-        OpenProcessToken(process.0, TOKEN_QUERY, &mut token)?;
+        OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
         let token = OwnedHandle(token);
         let mut len = 0;
         let _ = GetTokenInformation(token.0, TokenUser, None, 0, &mut len);

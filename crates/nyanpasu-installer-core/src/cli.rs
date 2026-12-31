@@ -9,7 +9,7 @@ use snafu::Snafu;
 use crate::model::{Choices, Scope};
 
 /// Presentation mode. Silent takes precedence if both NSIS switches are supplied.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, strum::EnumIter)]
 pub enum UiMode {
     #[default]
     Interactive,
@@ -24,6 +24,7 @@ pub struct Args {
     pub update: bool,
     pub relaunch: bool,
     pub no_shortcuts: bool,
+    pub options: std::collections::BTreeMap<String, bool>,
     /// Explicit opt-in to configured app-data deletion during uninstall.
     pub delete_app_data: bool,
     pub app_args: String,
@@ -75,6 +76,13 @@ fn option_starts(raw: &str) -> Vec<usize> {
 impl Args {
     /// Parse the command line *after* the executable name, retaining unknown options.
     pub fn parse(raw: &str) -> Result<Self, Error> {
+        Self::parse_with(raw, crate::options::specs())
+    }
+    pub fn parse_with(
+        raw: &str,
+        specs: impl Iterator<Item = &'static crate::options::HookOptionSpec>,
+    ) -> Result<Self, Error> {
+        let specs = specs.collect::<Vec<_>>();
         let mut args = Self::default();
         let starts = option_starts(raw);
         let prefix = raw[..starts.first().copied().unwrap_or(raw.len())].trim();
@@ -94,7 +102,22 @@ impl Args {
                 args.directory = Some(dir.into());
                 continue;
             }
-            match key.to_ascii_uppercase().as_str() {
+            let key_upper = key.to_ascii_uppercase();
+            if let Some(spec) = specs
+                .iter()
+                .find(|s| s.enable == key_upper || s.disable == key_upper)
+            {
+                let on = key_upper == spec.enable;
+                args.options
+                    .entry(spec.id.to_owned())
+                    .and_modify(|v| *v &= on)
+                    .or_insert(on);
+                if !value.is_empty() {
+                    args.unknown.push(value.into());
+                }
+                continue;
+            }
+            match key_upper.as_str() {
                 "/S" => args.ui = UiMode::Silent,
                 "/P" if args.ui != UiMode::Silent => args.ui = UiMode::Passive,
                 "/P" => {}
@@ -237,7 +260,7 @@ mod tests {
             scope: Scope::AllUsers,
             directory: "C:/測試 dir/".into(),
             maintenance: crate::model::Maintenance::UninstallFirst,
-            desktop_shortcut: true,
+            options: crate::options::defaults(&args, false, None),
             remove_data: true,
             launch_after: true,
             language: "zh_TW".into(),

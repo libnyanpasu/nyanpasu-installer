@@ -11,7 +11,7 @@ use editpe::{
 };
 use snafu::{ResultExt, Snafu};
 
-use crate::config::TauriConfig;
+use crate::config::PackageManifest;
 
 /// Contextual failures from PE and ICO resource editing.
 #[derive(Debug, Snafu)]
@@ -39,7 +39,7 @@ pub enum Error {
 
 /// Replace the main icon and every existing version language table. Preserve
 /// unrelated resources, including the stub's application manifest.
-pub fn rewrite(bytes: &[u8], config: &TauriConfig, icon: &Path) -> Result<Vec<u8>, Error> {
+pub fn rewrite(bytes: &[u8], config: &PackageManifest, icon: &Path) -> Result<Vec<u8>, Error> {
     let mut image = Image::parse(bytes).context(ParsePeSnafu)?;
     let icon = fs::read(icon).context(ReadIconSnafu { path: icon })?;
     let mut resources = image.resource_directory().cloned().unwrap_or_default();
@@ -82,21 +82,17 @@ pub fn rewrite(bytes: &[u8], config: &TauriConfig, icon: &Path) -> Result<Vec<u8
     for table in &mut version.strings {
         for (key, value) in [
             ("ProductName", config.product_name.as_str()),
-            ("CompanyName", config.manufacturer()),
+            ("CompanyName", config.manufacturer.as_str()),
             ("FileVersion", config.version.as_str()),
             ("ProductVersion", config.version.as_str()),
             (
                 "FileDescription",
                 config
-                    .bundle
                     .short_description
                     .as_deref()
                     .unwrap_or(&config.product_name),
             ),
-            (
-                "LegalCopyright",
-                config.bundle.copyright.as_deref().unwrap_or(""),
-            ),
+            ("LegalCopyright", config.copyright.as_deref().unwrap_or("")),
         ] {
             table.strings.insert(key.into(), value.into());
         }

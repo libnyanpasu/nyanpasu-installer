@@ -75,7 +75,8 @@ mod tests {
     }
     #[test]
     fn completion_requires_success_and_supports_unknown_lengths_and_cancellation() {
-        for kind in [DependencyKind::VcRuntime, DependencyKind::WebView2] {
+        use strum::IntoEnumIterator;
+        for kind in DependencyKind::iter() {
             for total in [None, Some(150000)] {
                 let bytes = vec![7; 150000];
                 let mut events = Recorder::default();

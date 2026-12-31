@@ -163,6 +163,7 @@ pub fn load_installer(path: &Path) -> Result<InstallerOptions, Error> {
     let text = fs::read_to_string(path).context(ReadSnafu { path })?;
     let mut value: toml::Value = toml::from_str(&text).context(ParseInstallerSnafu { path })?;
     if let Some(table) = value.as_table_mut() {
+        table.remove("package");
         table.remove("vc-runtime");
         table.remove("signing");
     }
@@ -208,6 +209,69 @@ impl TauriConfig {
             .unwrap_or_else(|| PathBuf::from("icons/icon.ico"))
     }
 
+    pub fn validate(&self) -> Result<(), Error> {
+        PackageManifest::from(self).validate()
+    }
+}
+
+/// Authoring input only. No build-machine paths are serialized into the install record.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct PackageManifest {
+    pub product_name: String,
+    pub version: String,
+    pub identifier: String,
+    pub manufacturer: String,
+    pub executable: String,
+    pub icon: PathBuf,
+    #[serde(default)]
+    pub install_mode: InstallMode,
+    #[serde(default)]
+    pub allow_downgrades: bool,
+    pub resources: Option<Resources>,
+    pub license_file: Option<PathBuf>,
+    pub short_description: Option<String>,
+    pub copyright: Option<String>,
+    pub fixed_runtime: Option<PathBuf>,
+    #[serde(skip)]
+    pub tauri_sidecars: Vec<String>,
+}
+impl From<&TauriConfig> for PackageManifest {
+    fn from(t: &TauriConfig) -> Self {
+        let bundle = &t.bundle;
+        Self {
+            product_name: t.product_name.clone(),
+            version: t.version.clone(),
+            identifier: t.identifier.clone(),
+            manufacturer: t.manufacturer().into(),
+            executable: t.main_exe(),
+            icon: t.icon(),
+            install_mode: bundle.windows.nsis.install_mode,
+            allow_downgrades: bundle.windows.allow_downgrades.unwrap_or(true),
+            resources: bundle.resources.clone(),
+            license_file: bundle.license_file.clone(),
+            short_description: bundle.short_description.clone(),
+            copyright: bundle.copyright.clone(),
+            fixed_runtime: bundle
+                .windows
+                .webview_install_mode
+                .as_ref()
+                .and_then(|v| v.path.clone()),
+            tauri_sidecars: bundle.external_bin.clone().unwrap_or_default(),
+        }
+    }
+}
+pub fn load_package(path: &Path) -> Result<PackageManifest, Error> {
+    #[derive(Deserialize)]
+    struct Input {
+        package: PackageManifest,
+    }
+    let text = fs::read_to_string(path).context(ReadSnafu { path })?;
+    let input: Input = toml::from_str(&text).context(ParseInstallerSnafu { path })?;
+    input.package.validate()?;
+    Ok(input.package)
+}
+impl PackageManifest {
     /// Validate fields used in filenames and registry identity before any copying.
     pub fn validate(&self) -> Result<(), Error> {
         semver::Version::parse(&self.version).context(ValidateVersionSnafu {
@@ -215,7 +279,7 @@ impl TauriConfig {
         })?;
         for (field, value) in [
             ("productName", self.product_name.as_str()),
-            ("mainBinaryName", self.main_exe().as_str()),
+            ("mainBinaryName", self.executable.as_str()),
         ] {
             if value.contains('/') || manifest::validate_relative_path(value).is_err() {
                 return Err(Error::ValidateValue {
@@ -226,7 +290,7 @@ impl TauriConfig {
         }
         for (field, value) in [
             ("identifier", self.identifier.as_str()),
-            ("manufacturer", self.manufacturer()),
+            ("manufacturer", self.manufacturer.as_str()),
         ] {
             if value.is_empty()
                 || value

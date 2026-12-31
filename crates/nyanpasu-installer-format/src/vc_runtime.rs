@@ -64,24 +64,22 @@ impl From<Version> for String {
     strum::FromRepr,
 )]
 #[serde(rename_all = "lowercase")]
+#[derive(strum::IntoStaticStr, strum::EnumProperty)]
+#[strum(serialize_all = "lowercase")]
 #[repr(u8)]
 pub enum Architecture {
+    #[strum(props(url = "https://aka.ms/vc14/vc_redist.x64.exe"))]
     X64 = 0,
+    #[strum(props(url = "https://aka.ms/vc14/vc_redist.arm64.exe"))]
     Arm64 = 1,
 }
 impl Architecture {
     pub fn label(self) -> &'static str {
-        match self {
-            Self::X64 => "x64",
-            Self::Arm64 => "arm64",
-        }
+        self.into()
     }
     /// Microsoft Learn's permanent latest-supported-v14 links (verified 2026-10-24).
     pub fn download_url(self) -> &'static str {
-        match self {
-            Self::X64 => "https://aka.ms/vc14/vc_redist.x64.exe",
-            Self::Arm64 => "https://aka.ms/vc14/vc_redist.arm64.exe",
-        }
+        strum::EnumProperty::get_str(&self, "url").expect("VC download URL")
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

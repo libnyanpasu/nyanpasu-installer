@@ -8,7 +8,7 @@ use std::{
 use nyanpasu_installer_format::{EntryKind, manifest};
 use snafu::{ResultExt, Snafu};
 
-use crate::config::{Resources, TauriConfig};
+use crate::config::{PackageManifest, Resources};
 
 /// Source file and portable payload destination.
 #[derive(Clone, Debug)]
@@ -48,7 +48,9 @@ pub enum Error {
     ValidatePaths { source: manifest::Error },
     #[snafu(display("payload destination is reserved by the engine: {path}"))]
     ReservedPath { path: String },
-    #[snafu(display("fixed WebView2 runtime must be a nonempty directory: {path:?}"))]
+    #[snafu(display(
+        "fixed WebView2 runtime requires a matching msedgewebview2.exe in the runtime root: {path:?}"
+    ))]
     ValidateRuntime { path: PathBuf },
 }
 
@@ -91,7 +93,7 @@ fn portable(path: &Path) -> Result<String, Error> {
         })
 }
 
-fn inspect(path: &Path) -> Result<fs::Metadata, Error> {
+pub(crate) fn inspect(path: &Path) -> Result<fs::Metadata, Error> {
     let metadata = fs::symlink_metadata(path).context(InspectSnafu { path })?;
     if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
         return Err(Error::CheckType {
@@ -191,7 +193,7 @@ fn resource_pattern(
 /// Collect and validate all app files. The uninstaller is supplied separately
 /// after signing the bare stub; fixed-runtime files always live under `WebView2/`.
 pub fn collect(
-    config: &TauriConfig,
+    config: &PackageManifest,
     config_dir: &Path,
     app_dir: &Path,
     target: &str,
@@ -199,14 +201,14 @@ pub fn collect(
     bootstrapper: Option<&Path>,
 ) -> Result<Vec<SourceFile>, Error> {
     let mut files = vec![SourceFile {
-        source: app_dir.join(config.main_exe()),
-        destination: config.main_exe(),
+        source: app_dir.join(config.executable.clone()),
+        destination: config.executable.clone(),
         kind: EntryKind::InstalledFile,
     }];
-    for base in config.bundle.external_bin.as_deref().unwrap_or_default() {
+    for base in &config.tauri_sidecars {
         files.push(external_binary(base, target, config_dir)?);
     }
-    match &config.bundle.resources {
+    match &config.resources {
         Some(Resources::List(patterns)) => {
             for pattern in patterns {
                 resource_pattern(config_dir, pattern, None, &mut files)?;
@@ -232,7 +234,10 @@ pub fn collect(
             EntryKind::InstalledFile,
             &mut files,
         )?;
-        if before == files.len() {
+        if before == files.len()
+            || !nyanpasu_installer_format::fixed_runtime(fixed, target.split('-').next().unwrap())
+                .context(InspectSnafu { path: fixed })?
+        {
             return Err(Error::ValidateRuntime {
                 path: fixed.to_owned(),
             });
@@ -245,7 +250,7 @@ pub fn collect(
             kind: EntryKind::WebView2Bootstrapper,
         });
     }
-    if let Some(license) = &config.bundle.license_file {
+    if let Some(license) = &config.license_file {
         files.push(SourceFile {
             source: config_dir.join(license),
             destination: ".nyanpasu-aux/license.txt".into(),

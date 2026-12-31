@@ -1,6 +1,6 @@
 # Installer verification
 
-Run from the repository root on Windows 11 with the workspace nightly toolchain:
+Run from the repository root on Windows 11 with the workspace stable toolchain:
 
 ```powershell
 cargo fmt --all --check
@@ -151,10 +151,8 @@ workspace dependency graph:
 * `nyanpasu-bundler-x86_64-pc-windows-msvc.exe`
 * `nyanpasu-bundler-x86_64-unknown-linux-gnu`
 
-MSVC builds use the repository's static CRT settings. ARM64 uses nightly's
-`-Zbuild-std=std,panic_abort` with rust-src, avoiding the prebuilt ARM64 std metadata
-ICE found in card C. This is the same local workaround; see Cargo's
-[build-std documentation](https://doc.rust-lang.org/cargo/reference/unstable.html#build-std).
+MSVC builds use the repository's static CRT settings. Both Windows architectures use the pinned
+stable toolchain and the target installed by rustup.
 Release CI itself must still be observed on the first tag. The publishing job
 requires all four files, hashes the exact downloaded artifacts with `sha256sum`,
 verifies the manifest, and uses `gh release create --verify-tag --generate-notes`.
@@ -175,7 +173,7 @@ The complete default dev-stub host matrix, including cleanup after injected
 assertion unwind, passed in 321.49 s. The release-stub matrix also passed.
 Workspace fmt, strict clippy and workspace tests passed (80 tests, two opt-in
 tests ignored). Both workflow files pass actionlint 1.7.12. Both x64 and ARM64
-release stubs built locally; ARM64 used the build-std workaround above.
+release stubs built locally; the historical ARM64 build used a nightly workaround.
 
 The complete Sandbox script passed non-interactively in
 `target/e2e-sandbox/results-verified` (`exec.json` exit 0, `done.json` passed true,

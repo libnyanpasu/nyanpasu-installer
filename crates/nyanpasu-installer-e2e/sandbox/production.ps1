@@ -78,16 +78,16 @@ try {
     foreach($context in @('elevated','user')) {
         $hive=if($context -eq 'elevated') {'HKLM'} else {'HKCU'}
         $wireHive=if($context -eq 'elevated') {'LocalMachine'} else {'CurrentUser'}
-        $testKey="${hive}:\Software\NyanpasuInstallerSandboxTasks"
-        New-Item $testKey -Force | Out-Null
-        New-ItemProperty $testKey -Name Probe -Value 'remove' -Force | Out-Null
+        $testKey="${hive}:\Software\Microsoft\Windows\CurrentVersion\Run"
+        if (-not (Test-Path $testKey)) { New-Item $testKey | Out-Null }
+        New-ItemProperty $testKey -Name NyanpasuSandboxProbe -Value ('"' + $setup + '" /S') -Force | Out-Null
         $resultFile="C:\e2e\$context-result.json"
         [IO.File]::WriteAllText($resultFile,'')
-        $request=@{tasks=@(@{RemoveValue=@{hive=$wireHive;key='Software\NyanpasuInstallerSandboxTasks';value='Probe'}});result=$resultFile} | ConvertTo-Json -Depth 8 -Compress
+        $request=@{tasks=@(@{RemoveAutorun=@{hive=$wireHive;executable=$setup;value='NyanpasuSandboxProbe'}});gated=$false;result=$resultFile} | ConvertTo-Json -Depth 8 -Compress
         $hex=[BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($request)).Replace('-','')
         $p=Start-Process $setup -Verb RunAs -ArgumentList "--nyanpasu-$context-task $hex" -PassThru -Wait
         $result=Get-Content $resultFile -Raw | ConvertFrom-Json
-        Check ($p.ExitCode -eq 0 -and $result.exit_code -eq 0 -and $result.outcomes.Count -eq 1 -and -not (Has-Value $testKey Probe)) "hidden $context task returns structured result"
+        Check ($p.ExitCode -eq 0 -and $result.exit_code -eq 0 -and $result.outcomes.Count -eq 1 -and -not (Has-Value $testKey NyanpasuSandboxProbe)) "hidden $context task returns structured result"
         Copy-Item $resultFile "C:\e2e-output\$context-task.json"
     }
     Proxy-Snapshot 'proxy-initial' 
@@ -188,8 +188,10 @@ try {
         New-Item 'C:\custom-user-data' -ItemType Directory -Force | Out-Null
         [IO.File]::WriteAllText('C:\custom-user-data\keep.txt','arbitrary user data must survive')
         New-Item 'HKCU:\Software\Clash Nyanpasu' -Force | Out-Null
+        New-ItemProperty 'HKCU:\Software\Clash Nyanpasu' -Name Sibling -Value 'keep' -Force | Out-Null
         New-ItemProperty 'HKCU:\Software\Clash Nyanpasu' -Name AppDir -Value 'C:\custom-user-data' -Force | Out-Null
     }
+    $beforeCleanup=[ProductionState]::Read()
     if($Scenario -eq 'interactive') {
         $before=@(Get-Process | Select-Object -ExpandProperty Id)
         Start-Process "$install\uninstall.exe" | Out-Null
@@ -211,6 +213,7 @@ try {
     Proxy-Snapshot 'proxy-after-uninstall'
     $proxy=[ProductionState]::Read()
     if($Scenario -eq 'foreign') { Check ($proxy.server -eq '10.0.0.1:3128' -and ($proxy.flags -band 2) -ne 0) 'foreign proxy preserved' }
+    elseif($Scenario -eq 'kill') { Check ($proxy.flags -eq $beforeCleanup.flags -and $proxy.server -eq $beforeCleanup.server) 'unowned proxy preserved' }
     else { Check (($proxy.flags -band 6) -eq 0 -and ($proxy.flags -band 1) -ne 0) 'proxy direct after uninstall' }
     foreach($key in $runKeys) { Check (-not (Has-Value $key 'Clash Nyanpasu')) "removed autostart $key" }
     Check ((Get-Item 'HKCU:\Software\Classes\clash').GetValue('') -eq 'URL:foreign.client') 'foreign clash handler survives'
@@ -222,7 +225,8 @@ try {
     Check (@(Get-ChildItem $install -Recurse -File | Where-Object {$_.Name -ne 'user-unrecorded.txt'}).Count -eq 0) 'only unrecorded user file survives'
     if($Scenario -in @('kill','foreign')) {
         Wait-Condition { -not (Test-Path $data) } 'app data removed'
-        Check (-not (Test-Path 'HKCU:\Software\Clash Nyanpasu')) 'AppDir pointer key removed'
+        Check (-not (Has-Value 'HKCU:\Software\Clash Nyanpasu' AppDir)) 'AppDir pointer removed'
+        Check ((Get-ItemPropertyValue 'HKCU:\Software\Clash Nyanpasu' Sibling) -eq 'keep') 'AppDir sibling preserved'
         Check (Test-Path 'C:\custom-user-data\keep.txt') 'arbitrary AppDir target preserved'
     } else { Check (Test-Path "$data\keep-data.txt") 'app data preserved' }
     Integrations-Snapshot 'integrations-after-uninstall'

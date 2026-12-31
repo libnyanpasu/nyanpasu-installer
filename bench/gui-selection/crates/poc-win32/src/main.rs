@@ -104,7 +104,7 @@ struct ControlSpec {
     pages: &'static [Page],
 }
 
-const ALL: &[Page] = &[Page::Welcome, Page::Options, Page::Progress, Page::Finish];
+use installer_core::VariantArray;
 const BUTTON: PCWSTR = w!("BUTTON");
 const STATIC: PCWSTR = w!("STATIC");
 const EDIT: PCWSTR = w!("EDIT");
@@ -127,7 +127,7 @@ fn specs() -> [ControlSpec; 18] {
             "",
             WINDOW_STYLE(0),
             (32, 64, 576, 36),
-            ALL,
+            Page::VARIANTS,
         ),
         spec(
             Id::Version,

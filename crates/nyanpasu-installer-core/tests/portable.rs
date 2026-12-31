@@ -38,6 +38,7 @@ struct MemoryFs {
     reject_paths: bool,
     die_at: Option<usize>,
     locked_tree: Option<String>,
+    locked_file: Option<String>,
 }
 impl MemoryFs {
     fn tick(&mut self, operation: &'static str) -> io::Result<()> {
@@ -157,6 +158,9 @@ impl Fs for MemoryFs {
     }
     fn remove_file(&mut self, path: &Path) -> io::Result<()> {
         self.tick("remove_file")?;
+        if self.locked_file.as_ref() == Some(&path_key(path)) {
+            return Err(injected());
+        }
         self.files.remove(&path_key(path));
         Ok(())
     }
@@ -190,6 +194,11 @@ impl Fs for MemoryFs {
 
 #[derive(Default)]
 struct MemoryRegistry {
+    unreadable: Option<String>,
+    path_race: Option<Value>,
+    env_reads: usize,
+    sid: String,
+    die_after: Option<usize>,
     vc_after: Option<Key>,
     vc_reads: usize,
     keys: BTreeMap<(Hive, String), Key>,
@@ -198,7 +207,32 @@ struct MemoryRegistry {
     removed: Vec<(Hive, String, Option<String>)>,
 }
 impl Registry for MemoryRegistry {
+    fn account(&self) -> io::Result<String> {
+        Ok(self.sid.clone())
+    }
+    fn subkeys(&mut self, hive: Hive, path: &str) -> io::Result<Vec<String>> {
+        Ok(self
+            .keys
+            .keys()
+            .filter(|(h, _)| *h == hive)
+            .filter_map(|(_, p)| p.strip_prefix(&format!("{path}\\")).map(str::to_owned))
+            .collect())
+    }
     fn read_key(&mut self, hive: Hive, path: &str) -> io::Result<Option<Key>> {
+        if self.unreadable.as_deref() == Some(path) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if path == "Environment" {
+            self.env_reads += 1;
+            if self.env_reads == 2
+                && let Some(value) = self.path_race.take()
+            {
+                self.keys
+                    .entry((hive, path.into()))
+                    .or_default()
+                    .insert("PATH".into(), value);
+            }
+        }
         if path.contains("VisualStudio") {
             self.vc_reads += 1;
             if self.vc_reads > 1 && self.vc_after.is_some() {
@@ -217,6 +251,10 @@ impl Registry for MemoryRegistry {
             self.keys.insert((hive, path.into()), key.clone());
         } else {
             self.keys.remove(&(hive, path.into()));
+        }
+        if self.die_after == Some(self.writes) {
+            self.die_after = None;
+            panic!("simulated process death after registry write")
         }
         Ok(())
     }
@@ -401,6 +439,7 @@ impl Folders for FakeFolders {
 }
 #[derive(Default)]
 struct FakeWebView {
+    missing_after_success: bool,
     installed: bool,
     detects: usize,
     installs: Vec<WebViewMode>,
@@ -415,8 +454,8 @@ impl WebView for FakeWebView {
         self.installs.push(mode.clone());
         Ok("/temp/webview.exe".into())
     }
-    fn install(&mut self, _: &Path) -> io::Result<()> {
-        self.installed = !self.fail;
+    fn install(&mut self, _: &Path, _: &mut dyn Events) -> io::Result<()> {
+        self.installed = !self.fail && !self.missing_after_success;
         if self.fail { Err(injected()) } else { Ok(()) }
     }
 }
@@ -512,7 +551,7 @@ impl World {
     }
 
     fn context(&mut self) -> Context<'_> {
-        Context {
+        nyanpasu_installer_core::engine::EffectPorts {
             fs: &mut self.fs,
             registry: &mut self.registry,
             shell: &mut self.shell,
@@ -524,6 +563,7 @@ impl World {
             events: &mut self.events,
             prompter: &mut self.prompter,
         }
+        .into()
     }
     fn setup() -> (Self, Plan) {
         let mut world = Self::default();
@@ -553,6 +593,9 @@ impl World {
                 })
                 .collect(),
             plugins: PluginOptions {
+                preserve_running: vec![],
+                license_name: None,
+                cli_path: false,
                 graceful: vec![],
                 graceful_timeout_ms: 10000,
                 system_proxy: Default::default(),
@@ -570,7 +613,7 @@ impl World {
             scope: Scope::CurrentUser,
             directory: "/install".into(),
             maintenance: Maintenance::Overwrite,
-            desktop_shortcut: true,
+            options: nyanpasu_installer_core::options::defaults(&Default::default(), false, None),
             remove_data: false,
             launch_after: false,
             language: "en".into(),
@@ -585,10 +628,32 @@ impl World {
         };
         (world, plan)
     }
+    fn seed_inventory(&mut self, plan: &Plan) {
+        let path = plan.choices.directory.join("install-manifest.json");
+        match &plan.existing.as_ref().unwrap().kind {
+            InstallKind::Recorded(record) => self.fs.seed(path, &record.to_json().unwrap()),
+            InstallKind::Nsis => {
+                self.fs.files.remove(&path_key(&path));
+            }
+            InstallKind::KnownFiles(_) => self.fs.seed(path, b"bad record"),
+        }
+    }
+
     fn upgrade() -> (Self, Plan) {
         let (mut world, mut plan) = Self::setup();
         let record = InstallRecord {
             product_version: "1.0.0".into(),
+            main_binary_name: "old.exe".into(),
+            hashes: [
+                "old.exe",
+                "resources/item.dat",
+                "obsolete.dat",
+                "uninstall.exe",
+            ]
+            .into_iter()
+            .map(|n| (n.into(), [0; 32]))
+            .collect(),
+            extensions: vec![serde_json::json!({"future":{"value":7}})],
             installed_paths: vec![
                 "old.exe".into(),
                 "resources/item.dat".into(),
@@ -809,7 +874,13 @@ fn every_phase_obeys_abort_or_warning_policy() {
         let result = engine
             .initialize(&plan, &mut world.context())
             .and_then(|()| world.execute(&engine, &plan));
-        if phase.abortable() {
+        if phase == Phase::AfterUninstall {
+            assert!(result.is_err());
+            assert_eq!(
+                world.fs.bytes("/install/user.txt"),
+                Some(b"user data".as_slice())
+            );
+        } else if phase.abortable() {
             assert!(result.is_err(), "{phase:?}");
             assert_eq!(world.fs.snapshot(), before, "{phase:?}");
             assert_eq!(world.registry.keys, registry);
@@ -888,7 +959,7 @@ fn install_registry_values_and_shortcut_policy() {
         );
         assert_eq!(
             world.registry.keys[&(
-                Hive::CurrentUser,
+                plan.choices.scope.into(),
                 detect::product_key(&plan.manifest.product)
             )]["Installer Language"],
             Value::String("1033".into())
@@ -902,8 +973,16 @@ fn install_registry_values_and_shortcut_policy() {
     ] {
         let (mut world, mut plan) = World::setup();
         plan.update = update;
+        if update {
+            assert!(world.execute(&Engine::new(vec![]), &plan).is_err());
+            continue;
+        }
         plan.args.no_shortcuts = no_shortcuts;
-        plan.choices.desktop_shortcut = desktop;
+        plan.choices
+            .options
+            .get_mut("desktop-shortcut")
+            .unwrap()
+            .checked = desktop;
         world.execute(&Engine::new(vec![]), &plan).unwrap();
         assert_eq!(world.shell.links.len(), expected);
     }
@@ -948,6 +1027,7 @@ fn update_cleans_record_difference_retargets_old_binary_and_preserves_integratio
 fn nsis_takeover_uses_current_inventory_plus_old_main_without_running_uninstaller() {
     let (mut world, mut plan) = World::upgrade();
     plan.existing.as_mut().unwrap().kind = InstallKind::Nsis;
+    world.seed_inventory(&plan);
     world
         .fs
         .files
@@ -1023,6 +1103,7 @@ fn requested_uninstall_first_uses_legacy_or_internal_update_uninstall() {
         plan.choices.maintenance = Maintenance::UninstallFirst;
         if nsis {
             plan.existing.as_mut().unwrap().kind = InstallKind::Nsis;
+            world.seed_inventory(&plan);
         }
         world
             .execute(&Engine::new(plugins::builtins()), &plan)
@@ -1035,7 +1116,7 @@ fn requested_uninstall_first_uses_legacy_or_internal_update_uninstall() {
 
 #[test]
 fn process_prompt_policy_and_scope_are_enforced() {
-    for ui in [UiMode::Interactive, UiMode::Passive, UiMode::Silent] {
+    for ui in UiMode::iter() {
         for scope in Scope::iter() {
             let (mut world, mut plan) = World::setup();
             plan.args.ui = ui;
@@ -1085,52 +1166,46 @@ fn process_prompt_policy_and_scope_are_enforced() {
 }
 
 #[test]
-fn privileged_batch_is_proactive_and_decline_policy_matches_ui_mode() {
-    for ui in [UiMode::Silent, UiMode::Passive, UiMode::Interactive] {
-        for pending in [false, true] {
-            for declined in [false, true] {
-                let (mut world, mut plan) = World::setup();
-                plan.args.ui = ui;
-                plan.manifest.plugins.service = Some(ServiceOptions {
-                    name: "test-service".into(),
-                    path: "{ProgramData}/b1/service.exe".into(),
-                    data_dir: "{ProgramData}/b1".into(),
-                });
-                world.commands.pending = pending;
-                world.commands.declined = declined;
-                world.prompter.decline = true;
-                let result = plugins::remove_service::RemoveService.on(
-                    Phase::BeforeUninstall,
-                    &plan,
-                    &mut world.context(),
-                );
-                assert_eq!(
-                    result.is_err(),
-                    pending && declined && ui == UiMode::Interactive
-                );
-                assert_eq!(world.commands.tasks.len(), usize::from(pending));
-                if pending {
-                    assert_eq!(world.commands.tasks[0].1, TaskContext::Elevated);
-                    assert!(matches!(
-                        world.commands.tasks[0].0[0],
-                        Task::RemoveService { .. }
-                    ));
-                }
-                world.commands.tasks.clear();
-                plugins::remove_service::RemoveService
-                    .on(Phase::AfterUninstall, &plan, &mut world.context())
-                    .unwrap();
-                assert!(world.commands.tasks.is_empty());
-            }
-        }
+fn privileged_batch_only_runs_after_commit_and_retains_repair_on_failure() {
+    for declined in [false, true] {
+        let (mut world, mut plan) = World::upgrade();
+        plan.mode = Mode::Uninstall;
+        plan.update = false;
+        plan.manifest.plugins.service = Some(ServiceOptions {
+            name: "test-service".into(),
+            path: "{ProgramData}/b1/service.exe".into(),
+            data_dir: "{ProgramData}/b1".into(),
+        });
+        world.commands.pending = true;
+        world.commands.declined = declined;
+        let result = world.execute(&Engine::new(plugins::builtins()), &plan);
+        assert_eq!(result.is_err(), declined);
+        assert_eq!(world.commands.tasks[0].1, TaskContext::Elevated);
+        assert!(matches!(
+            world.commands.tasks[0].0[0],
+            Task::RemoveService { .. }
+        ));
+        assert_eq!(
+            world
+                .fs
+                .exists(&plan.choices.directory.join("uninstall.exe"))
+                .unwrap(),
+            declined
+        );
+        assert_eq!(
+            world
+                .fs
+                .exists(&plan.choices.directory.join("install-manifest.json"))
+                .unwrap(),
+            declined
+        );
+        assert!(
+            !world
+                .fs
+                .exists(&plan.choices.directory.join("old.exe"))
+                .unwrap()
+        );
     }
-    let (mut world, mut plan) = World::setup();
-    world.commands.pending = true;
-    world.commands.declined = true;
-    plan.args.ui = UiMode::Interactive;
-    plugins::remove_service::RemoveService
-        .on(Phase::BeforeUninstall, &plan, &mut world.context())
-        .unwrap();
 }
 
 #[test]
@@ -1172,7 +1247,7 @@ fn graceful_and_proxy_plugins_obey_phases_and_updates() {
                 .unwrap();
             assert_eq!(
                 !world.commands.tasks.is_empty(),
-                phase == Phase::BeforeUninstall && !update
+                phase == Phase::AfterUninstall && !update
             );
             if !world.commands.tasks.is_empty() {
                 assert_eq!(world.commands.tasks[0].1, TaskContext::User);
@@ -1201,39 +1276,48 @@ fn graceful_timeout_and_task_failures_warn_without_aborting_cleanup() {
         world.commands.pending = true;
         world.commands.fail = failed;
         world.commands.exit = 1;
-        plugins::remove_service::RemoveService
-            .on(Phase::BeforeUninstall, &plan, &mut world.context())
-            .unwrap();
+        plan.mode = Mode::Uninstall;
+        plan.existing = World::upgrade().1.existing;
+        world.seed_inventory(&plan);
+        world.fs.seed("/install/uninstall.exe", b"test stub");
+        world.processes.fail = false;
+        assert!(
+            world
+                .execute(
+                    &Engine::new(vec![Box::new(
+                        plugins::remove_integrations::RemoveIntegrations
+                    )]),
+                    &plan
+                )
+                .is_err()
+        );
         assert!(world.events.events.iter().any(|event| matches!(event,
-            Event::Warning { plugin: "PrivilegedTeardown", technical, .. } if technical.contains("left"))));
+            Event::Warning { plugin: "RemoveIntegrations", technical, .. } if technical.contains("left"))));
     }
 }
 
 #[test]
 fn webview_sources_detection_skip_and_failure() {
-    for mode in [
-        WebViewMode::Embed,
-        WebViewMode::Download,
-        WebViewMode::Fixed,
-    ] {
+    for mode in WebViewMode::iter() {
         for update in [false, true] {
             for installed in [false, true] {
                 let (mut world, mut plan) = World::setup();
                 plan.manifest.plugins.webview = mode.clone();
                 plan.update = update;
                 world.webview.installed = installed;
-                plugins::webview::WebView2
-                    .on(Phase::BeforeInstall, &plan, &mut world.context())
-                    .unwrap();
-                let detect = !update && mode != WebViewMode::Fixed;
+                let result = plugins::webview::WebView2.on(
+                    Phase::BeforeInstall,
+                    &plan,
+                    &mut world.context(),
+                );
+                let detect = !matches!(mode, WebViewMode::Fixed | WebViewMode::None);
+                assert_eq!(result.is_err(), update && detect && !installed);
+                let install = detect && !installed && !update;
                 assert_eq!(
                     world.webview.detects,
-                    usize::from(detect) + usize::from(detect && !installed)
+                    usize::from(detect) + usize::from(install)
                 );
-                assert_eq!(
-                    world.webview.installs.len(),
-                    usize::from(detect && !installed)
-                );
+                assert_eq!(world.webview.installs.len(), usize::from(install));
             }
         }
     }
@@ -1285,6 +1369,13 @@ fn detect_both_scopes_directory_fallback_records_and_prereleases() {
     );
     let record = InstallRecord {
         product_version: "2.0.0-alpha+abc".into(),
+        instance: InstallRecord::instance_id(
+            &plan.manifest.product.identifier,
+            Scope::CurrentUser,
+            Path::new("/preference/app"),
+        ),
+        main_binary_name: "legacy.exe".into(),
+        hashes: [("legacy.exe".into(), [0; 32])].into(),
         installed_paths: vec!["legacy.exe".into()],
         ..plan.record()
     };
@@ -1318,7 +1409,7 @@ fn detect_both_scopes_directory_fallback_records_and_prereleases() {
     );
     assert_eq!(
         found[0].1.as_ref().unwrap().as_ref().unwrap().kind,
-        InstallKind::KnownFiles
+        InstallKind::known_files(b"bad record")
     );
     assert!(found[1].1.is_ok());
     assert!(world.events.events.iter().any(|e| matches!(
@@ -1376,7 +1467,7 @@ fn wizard_license_viewer_shortcut_and_unwritable_policy() {
             StartAction::Run
         );
         wizard.complete(Ok(())).unwrap();
-        assert!(wizard.set_desktop_shortcut(true).is_err());
+        assert!(wizard.set_option("desktop-shortcut", true).is_err());
         wizard.set_launch_after(false).unwrap();
     }
 }
@@ -1396,6 +1487,10 @@ fn wizard_maintenance_versions_and_downgrade_policy() {
                 Workflow::Setup,
             )
             .unwrap();
+            if version == "3.0.0" && !allow {
+                assert_eq!(wizard.failure(), Some(FailureKind::DowngradeDenied));
+                continue;
+            }
             wizard.quick_install().unwrap();
             assert_eq!(wizard.screen(), Screen::Maintenance);
             assert_eq!(
@@ -1449,7 +1544,7 @@ fn wizard_automatic_modes_scope_elevation_and_downgrade() {
                 }
             );
             assert!(wizard.choices().launch_after);
-            assert!(wizard.choices().desktop_shortcut);
+            assert!(wizard.choices().options["desktop-shortcut"].checked);
             assert_eq!(
                 wizard
                     .start(Access {
@@ -1481,7 +1576,7 @@ fn wizard_automatic_modes_scope_elevation_and_downgrade() {
                 Workflow::Setup,
             )
             .unwrap();
-            assert!(!wizard.choices().desktop_shortcut);
+            assert!(!wizard.choices().options["desktop-shortcut"].checked);
             plan.existing.as_mut().unwrap().version = "3.0.0".parse().unwrap();
             plan.manifest.allow_downgrades = false;
             let wizard = Wizard::new(
@@ -1499,11 +1594,11 @@ fn wizard_automatic_modes_scope_elevation_and_downgrade() {
 }
 
 #[test]
-fn refused_interactive_downgrade_offers_only_uninstall_first() {
+fn refused_interactive_downgrade_cannot_bypass_policy() {
     let (_, mut plan) = World::upgrade();
     plan.existing.as_mut().unwrap().version = "3.0.0".parse().unwrap();
     plan.manifest.allow_downgrades = false;
-    let mut wizard = Wizard::new(
+    let wizard = Wizard::new(
         Args::default(),
         plan.existing,
         plan.manifest,
@@ -1511,14 +1606,8 @@ fn refused_interactive_downgrade_offers_only_uninstall_first() {
         Workflow::Setup,
     )
     .unwrap();
-    assert_eq!(wizard.screen(), Screen::Welcome);
-    assert!(!wizard.overwrite_allowed());
-    assert_eq!(wizard.choices().maintenance, Maintenance::UninstallFirst);
-    wizard.quick_install().unwrap();
-    assert_eq!(wizard.screen(), Screen::Maintenance);
-    assert!(wizard.choose_maintenance(Maintenance::Overwrite).is_err());
-    wizard.next().unwrap();
-    assert_eq!(wizard.screen(), Screen::Progress);
+    assert_eq!(wizard.failure(), Some(FailureKind::DowngradeDenied));
+    assert_eq!(wizard.screen(), Screen::Failed);
 }
 
 #[test]
@@ -1574,7 +1663,7 @@ fn cancellation_after_files_rolls_back_and_after_commit_is_ignored() {
 
 #[test]
 fn launch_is_deferred_for_interactive_and_raw_arguments_survive() {
-    for ui in [UiMode::Interactive, UiMode::Passive, UiMode::Silent] {
+    for ui in UiMode::iter() {
         let (mut world, mut plan) = World::setup();
         plan.args.ui = ui;
         plan.args.app_args = r#""a b" "/x""#.into();
@@ -1632,21 +1721,13 @@ fn uninstall_faults_restore_files_registry_and_shortcuts() {
     let (mut baseline, mut plan) = World::upgrade();
     plan.mode = Mode::Uninstall;
     plan.update = false;
-    let old = plan.previous_files();
-    let tx = Transaction::apply(
-        &mut baseline.fs,
-        &mut baseline.payload,
-        &mut baseline.events,
-        transaction::ChangeSet {
-            root: &plan.choices.directory,
-            files: &[],
-            old_files: &old,
-            new_record: None,
-        },
-    )
-    .unwrap();
-    let count = baseline.fs.calls.len();
-    tx.commit(&mut baseline.fs);
+    baseline.execute(&Engine::new(vec![]), &plan).unwrap();
+    let count = baseline
+        .fs
+        .calls
+        .iter()
+        .position(|op| *op == "remove_tree")
+        .unwrap();
     for fail_at in 1..=count {
         let (mut world, _) = World::upgrade();
         let before = world.fs.snapshot();
@@ -1795,11 +1876,17 @@ fn process_death_at_every_file_move_recovers_before_the_next_run() {
 
 #[test]
 fn committed_locked_backup_never_blocks_a_later_transaction() {
-    let (mut world, plan) = World::upgrade();
+    let (mut world, mut plan) = World::upgrade();
     let tx = apply(&mut world, &plan).unwrap();
     tx.mark_committed(&mut world.fs).unwrap();
     world.fs.locked_tree = Some("/install/.nyanpasu-txn-0/backup/old.exe".into());
     assert!(!tx.commit(&mut world.fs).is_empty());
+    let spec = UninstallSpec::try_from(
+        InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    plan.existing = Some(spec.existing(plan.choices.directory.clone()));
     world.execute(&Engine::new(vec![]), &plan).unwrap();
     assert!(world.fs.bytes("/install/new.exe").is_some());
     assert!(world.events.events.iter().any(|e| matches!(
@@ -1872,6 +1959,7 @@ fn malformed_scope_does_not_hide_other_scope_and_upgrade_is_not_update_mode() {
     assert!(!Plan::from_wizard(&wizard).update);
     let mut plan = plan;
     plan.choices.directory = "/INSTALL".into();
+    world.seed_inventory(&plan);
     world.execute(&Engine::new(vec![]), &plan).unwrap();
 }
 
@@ -1970,7 +2058,8 @@ fn format_interop_streams_auxiliaries_and_maps_policy_without_payload_duplicatio
 #[test]
 fn corrupt_record_uninstall_first_never_runs_the_bare_stub_as_legacy_nsis() {
     let (mut world, mut plan) = World::upgrade();
-    plan.existing.as_mut().unwrap().kind = InstallKind::KnownFiles;
+    plan.existing.as_mut().unwrap().kind = InstallKind::known_files(b"bad record");
+    world.seed_inventory(&plan);
     plan.update = false;
     plan.choices.maintenance = Maintenance::UninstallFirst;
     world
@@ -2188,12 +2277,21 @@ mod sessions {
             (false, false, false, false),
             (false, true, true, true),
         ] {
-            let (world, mut plan) = if uninstall {
+            let (mut world, mut plan) = if uninstall {
                 World::upgrade()
             } else {
                 vc_world()
             };
+            world.webview.installed = update;
             plan.args.update = update;
+            if update {
+                plan.existing = World::upgrade().1.existing;
+                world.seed_inventory(&plan);
+                if let InstallKind::Recorded(record) = &mut plan.existing.as_mut().unwrap().kind {
+                    record.fixed_webview = Some(!web);
+                    world.seed_inventory(&plan);
+                }
+            }
             plan.update = update;
             plan.manifest.plugins.webview = if web {
                 WebViewMode::Embed
@@ -2210,8 +2308,7 @@ mod sessions {
             h.start();
             let done = h.until(|s| s.exit_code.is_some());
             assert_eq!(done.exit_code, Some(0));
-            let expected =
-                usize::from(vc && !uninstall) + usize::from(web && !update && !uninstall);
+            let expected = usize::from(vc && !uninstall) + usize::from(web && !uninstall);
             assert_eq!(done.dependencies.len(), expected);
             assert_eq!(
                 done.steps.iter().any(|s| s.kind == StepKind::Dependencies),
@@ -2224,9 +2321,21 @@ mod sessions {
                 done.dependencies
                     .iter()
                     .any(|d| d.kind == DependencyKind::WebView2),
-                web && !update && !uninstall
+                web && !uninstall
             );
         }
+    }
+    #[test]
+    fn interactive_downgrade_stays_on_the_failure_page() {
+        let (world, mut plan) = World::upgrade();
+        plan.manifest.allow_downgrades = false;
+        plan.existing.as_mut().unwrap().version = "3.0.0".parse().unwrap();
+        let h = Harness::spawn(world, plan, Engine::new(vec![]), true);
+        let snapshot = h.until(|s| s.ready && s.exit_code.is_some());
+        assert_eq!(snapshot.screen, Screen::Failed);
+        assert_eq!(snapshot.failure.unwrap().kind, FailureKind::DowngradeDenied);
+        assert!(!snapshot.should_close);
+        assert!(snapshot.can_close);
     }
     struct DependencyScript;
     impl Plugin for DependencyScript {
@@ -2619,7 +2728,11 @@ mod sessions {
                 .iter()
                 .any(|l| matches!(l, LogLine::Completed { exit_code: 0 }))
         );
-        assert!(h.client.set_desktop_shortcut(false).is_err());
+        assert!(
+            h.client
+                .set_option("desktop-shortcut".into(), false)
+                .is_err()
+        );
         h.client.set_launch_after(false).unwrap();
         h.client.finish().unwrap();
         h.until(|s| s.should_close);
@@ -2819,39 +2932,27 @@ mod sessions {
 }
 
 #[test]
-fn user_integrations_capture_ownership_before_files_are_deleted() {
-    for owned in [false, true] {
-        let (mut world, mut plan) = World::setup();
-        plan.manifest.plugins.protocols = vec!["test-protocol".into()];
-        plan.manifest.plugins.run_value = Some("Test".into());
-        world.commands.pending = owned;
-        let plugin = plugins::remove_integrations::RemoveIntegrations::default();
-        plugin
-            .on(Phase::BeforeUninstall, &plan, &mut world.context())
-            .unwrap();
-        assert!(world.commands.tasks.is_empty());
-        // Simulate loss of path-based ownership detection after file deletion.
-        world.commands.pending = !owned;
-        plugin
-            .on(Phase::AfterUninstall, &plan, &mut world.context())
-            .unwrap();
-        assert_eq!(world.commands.tasks.len(), usize::from(owned));
-        if owned {
-            let (tasks, context) = &world.commands.tasks[0];
-            assert_eq!(*context, TaskContext::User);
-            assert_eq!(tasks.len(), 3);
-            assert!(
-                matches!(&tasks[2], Task::RemoveOwnedProtocol { hive: Hive::CurrentUser, key } if key == r"Software\Classes\test-protocol")
-            );
-        }
-        world.commands.tasks.clear();
-        plugin
-            .on(Phase::AfterUninstall, &plan, &mut world.context())
-            .unwrap();
-        assert!(world.commands.tasks.is_empty());
-    }
+fn user_integrations_check_ownership_in_the_user_broker() {
+    let (mut world, mut plan) = World::setup();
+    plan.manifest.plugins.protocols = vec!["test-protocol".into()];
+    plan.mode = Mode::Uninstall;
+    plan.existing = World::upgrade().1.existing;
+    world.seed_inventory(&plan);
+    world.fs.seed("/install/uninstall.exe", b"test stub");
+    world
+        .execute(
+            &Engine::new(vec![Box::new(
+                plugins::remove_integrations::RemoveIntegrations,
+            )]),
+            &plan,
+        )
+        .unwrap();
+    let (tasks, context) = &world.commands.tasks[1];
+    assert_eq!(*context, TaskContext::User);
+    assert!(
+        matches!(&tasks[0],Task::RemoveProtocol{hive:Hive::CurrentUser,key,..} if key==r"Software\Classes\test-protocol")
+    );
 }
-
 #[derive(Default)]
 struct FakeVcRuntime {
     fail_obtain: bool,
@@ -2956,7 +3057,7 @@ fn vc_runtime_checks_installs_and_updates_and_uses_elevated_batch() {
 #[test]
 fn vc_runtime_failure_policy_is_interactive_only_and_never_runs_unverified_code() {
     use nyanpasu_installer_core::vc_runtime::VcRuntime;
-    for ui in [UiMode::Interactive, UiMode::Passive, UiMode::Silent] {
+    for ui in UiMode::iter() {
         for failure in [
             "download",
             "signature",
@@ -2994,4 +3095,646 @@ fn vc_runtime_failure_policy_is_interactive_only_and_never_runs_unverified_code(
             }
         }
     }
+}
+
+#[test]
+fn hook_options_share_switches_defaults_and_preservation_policy() {
+    use nyanpasu_installer_core::options::*;
+    for raw in [
+        "/ADD_TO_PATH /NO_ADD_TO_PATH",
+        "/no_add_to_path /add_to_path",
+    ] {
+        let args = Args::parse(raw).unwrap();
+        assert!(!defaults(&args, false, None)[PATH].checked);
+        assert!(args.unknown.is_empty());
+    }
+    let args = Args::parse("/S /NO_START_MENU_SHORTCUT /AUTOSTART").unwrap();
+    let opts = defaults(&args, false, None);
+    assert!(
+        !opts[PATH].checked && opts[DESKTOP].checked && !opts[START].checked && opts[AUTO].checked
+    );
+    assert!(
+        defaults(&Args::parse("/P /UPDATE").unwrap(), true, None)
+            .values()
+            .all(|v| v.preserve)
+    );
+}
+fn expandable(text: &str) -> Value {
+    Value::Raw {
+        kind: 2,
+        bytes: text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    }
+}
+#[test]
+fn cli_preference_is_not_proof_of_ownership() {
+    for prior in [None, Some("0"), Some("1")] {
+        for live in [false, true] {
+            let (mut world, mut plan) = World::upgrade();
+            plan.manifest.plugins.cli_path = true;
+            let key = (
+                Hive::CurrentUser,
+                detect::uninstall_key(&plan.manifest.product),
+            );
+            if let Some(pref) = prior {
+                world
+                    .registry
+                    .keys
+                    .get_mut(&key)
+                    .unwrap()
+                    .insert("CliInPath".into(), Value::String(pref.into()));
+            }
+            let env = (Hive::CurrentUser, "Environment".into());
+            let text = if live {
+                "%USERPROFILE%;/install"
+            } else {
+                "%USERPROFILE%"
+            };
+            world
+                .registry
+                .keys
+                .insert(env.clone(), [("Path".into(), expandable(text))].into());
+            plan.args = Args::parse("/P /UPDATE").unwrap();
+            plan.choices.options =
+                nyanpasu_installer_core::options::defaults(&plan.args, true, None);
+            world.execute(&Engine::new(vec![]), &plan).unwrap();
+            assert_eq!(world.registry.keys[&env]["Path"], expandable(text));
+            let receipt =
+                InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
+                    .unwrap()
+                    .receipts;
+            assert_eq!(receipt.path_observed, live);
+            assert!(!receipt.path_owned);
+            if let Some(pref) = prior {
+                assert_eq!(
+                    world.registry.keys[&key]["CliInPath"],
+                    Value::String(pref.into())
+                );
+            }
+        }
+    }
+}
+#[test]
+fn explicit_path_opt_out_removes_only_a_recorded_addition() {
+    for owned in [false, true] {
+        let (mut world, mut plan) = World::upgrade();
+        plan.manifest.plugins.cli_path = true;
+        if let InstallKind::Recorded(r) = &mut plan.existing.as_mut().unwrap().kind {
+            r.receipts.path_owned = owned;
+        }
+        world.seed_inventory(&plan);
+        let env = (Hive::CurrentUser, "Environment".into());
+        world.registry.keys.insert(
+            env.clone(),
+            [("Path".into(), expandable("%TEMP%;/install"))].into(),
+        );
+        plan.args = Args::parse("/NO_ADD_TO_PATH /UPDATE").unwrap();
+        plan.choices.options = nyanpasu_installer_core::options::defaults(&plan.args, true, None);
+        world.execute(&Engine::new(vec![]), &plan).unwrap();
+        assert_eq!(
+            world.registry.keys[&env]["Path"],
+            expandable(if owned { "%TEMP%" } else { "%TEMP%;/install" })
+        );
+    }
+}
+#[test]
+fn crash_during_hook_writes_replays_before_files_and_commit_wins() {
+    use nyanpasu_installer_core::integration::recover_pending;
+    let setup = || {
+        let (mut world, mut plan) = World::upgrade();
+        plan.manifest.plugins.cli_path = true;
+        plan.choices.options.get_mut("autostart").unwrap().checked = true;
+        for path in ["Environment", nyanpasu_installer_core::system_state::RUN] {
+            world.registry.keys.insert(
+                (Hive::CurrentUser, path.into()),
+                [("Other".into(), Value::String("preserve".into()))].into(),
+            );
+        }
+        (world, plan)
+    };
+    let (mut baseline, plan) = setup();
+    baseline.execute(&Engine::new(vec![]), &plan).unwrap();
+    for n in 1..=baseline.registry.writes {
+        let (mut world, plan) = setup();
+        let files = world.fs.snapshot();
+        let keys = world.registry.keys.clone();
+        let links = world.shell.links.clone();
+        world.registry.die_after = Some(n);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || world.execute(&Engine::new(vec![]), &plan)
+            ))
+            .is_err()
+        );
+        recover_pending(
+            &plan.manifest.product,
+            plan.choices.scope,
+            &mut world.registry,
+            &mut world.shell,
+            &mut world.fs,
+            &mut world.events,
+        )
+        .unwrap();
+        transaction::recover_stale(&mut world.fs, &plan.choices.directory, &mut world.events)
+            .unwrap();
+        if n == baseline.registry.writes {
+            assert_eq!(world.registry.keys, baseline.registry.keys);
+            assert_eq!(world.fs.snapshot(), baseline.fs.snapshot());
+        } else {
+            // A newly created preference key can be empty after field-level
+            // recovery. Never delete its container over a concurrent sibling.
+            world.registry.keys.retain(|_, k| !k.is_empty());
+            assert_eq!(world.registry.keys, keys, "write {n}");
+            assert_eq!(world.shell.links, links, "write {n}");
+            assert_eq!(world.fs.snapshot(), files, "write {n}");
+        }
+    }
+}
+#[test]
+fn update_requires_one_matching_hive_and_same_variant() {
+    let (mut world, mut plan) = World::upgrade();
+    let user = plan.existing.clone().unwrap();
+    let machine = ExistingInstall {
+        directory: "/machine".into(),
+        scope: Scope::AllUsers,
+        ..user.clone()
+    };
+    let both = vec![user, machine];
+    assert!(detect::select_instance(&mut world.fs, both.clone(), true, None).is_err());
+    assert!(
+        detect::select_instance(&mut world.fs, both.clone(), true, Some(Path::new("/wrong")))
+            .is_err()
+    );
+    assert_eq!(
+        detect::select_instance(&mut world.fs, both, true, Some(Path::new("/machine")))
+            .unwrap()
+            .unwrap()
+            .scope,
+        Scope::AllUsers
+    );
+    plan.manifest.plugins.webview = WebViewMode::Download;
+    assert!(world.execute(&Engine::new(vec![]), &plan).is_err());
+}
+
+#[test]
+fn missing_runtime_after_successful_bootstrapper_fails_preflight() {
+    let (mut world, mut plan) = World::setup();
+    world.webview.missing_after_success = true;
+    plan.manifest.plugins.webview = WebViewMode::Download;
+    assert!(
+        world
+            .execute(&Engine::new(plugins::builtins()), &plan)
+            .is_err()
+    );
+    assert!(world.fs.files.is_empty());
+    assert_eq!(world.webview.detects, 2);
+}
+
+#[test]
+fn legacy_cleanup_failure_keeps_signed_repair_and_retry_inventory() {
+    let exercise = |kind| {
+        let (mut world, mut plan) = World::upgrade();
+        plan.mode = Mode::Uninstall;
+        plan.update = false;
+        plan.existing.as_mut().unwrap().kind = kind;
+        world.seed_inventory(&plan);
+        world.commands.pending = true;
+        world.commands.declined = true;
+        let engine = Engine::new(plugins::builtins());
+        assert!(world.execute(&engine, &plan).is_err());
+        let key = (
+            Hive::CurrentUser,
+            detect::uninstall_key(&plan.manifest.product),
+        );
+        assert!(world.registry.keys[&key].contains_key("PendingCleanup"));
+        assert!(
+            world
+                .fs
+                .bytes("/install/.nyanpasu-repair/uninstall.exe")
+                .is_some()
+        );
+        let saved = InstallRecord::from_json(
+            world
+                .fs
+                .bytes("/install/.nyanpasu-repair/record.json")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.main_binary_name, "old.exe");
+        assert!(saved.installed_paths.iter().any(|p| p == "old.exe"));
+        plan.existing.as_mut().unwrap().kind = InstallKind::Recorded(Box::new(saved));
+        world.commands.declined = false;
+        world.execute(&engine, &plan).unwrap();
+        assert!(!world.registry.keys.contains_key(&key));
+        assert!(
+            world
+                .fs
+                .bytes("/install/.nyanpasu-repair/uninstall.exe")
+                .is_none()
+        );
+    };
+    exercise(InstallKind::Nsis);
+    exercise(InstallKind::known_files(b"bad record"));
+}
+
+#[test]
+fn nsis_adoption_and_renamed_autostart_preserve_arguments_and_casing() {
+    use nyanpasu_installer_core::{options, system_state::RUN};
+    let (mut world, mut plan) = World::upgrade();
+    plan.existing.as_mut().unwrap().kind = InstallKind::Nsis;
+    world.seed_inventory(&plan);
+    plan.manifest.plugins.cli_path = true;
+    plan.manifest.plugins.run_value = Some("Launch".into());
+    plan.choices.options = options::defaults(&plan.args, true, None);
+    let arp = (
+        Hive::CurrentUser,
+        detect::uninstall_key(&plan.manifest.product),
+    );
+    world
+        .registry
+        .keys
+        .get_mut(&arp)
+        .unwrap()
+        .insert("cliINpath".into(), Value::String("1".into()));
+    world.registry.keys.insert(
+        (Hive::CurrentUser, "Environment".into()),
+        [("pAtH".into(), Value::String("Other;/INSTALL".into()))].into(),
+    );
+    let run = (Hive::CurrentUser, RUN.into());
+    world.registry.keys.insert(
+        run.clone(),
+        [(
+            "LAUNCH".into(),
+            Value::String("/install/old.exe --flag \"arg 2\"".into()),
+        )]
+        .into(),
+    );
+    world.execute(&Engine::new(vec![]), &plan).unwrap();
+    let record =
+        InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
+            .unwrap();
+    assert!(record.receipts.path_owned);
+    assert_eq!(
+        world.registry.keys[&run]["LAUNCH"],
+        Value::String(format!(
+            "\"{}\" --flag \"arg 2\"",
+            plan.choices.directory.join("new.exe").display()
+        ))
+    );
+}
+
+#[test]
+fn record_extensions_survive_upgrade_and_future_records_are_not_taken_over() {
+    let (mut world, plan) = World::upgrade();
+    world.execute(&Engine::new(vec![]), &plan).unwrap();
+    let record =
+        InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
+            .unwrap();
+    assert_eq!(
+        record.extensions,
+        vec![serde_json::json!({"future":{"value":7}})]
+    );
+    world.fs.seed(
+        "/install/install-manifest.json",
+        br#"{"format_version":42,"extensions":[1]}"#,
+    );
+    assert!(
+        detect::detect_scope(
+            &mut world.registry,
+            &mut world.fs,
+            &plan.manifest.product,
+            Scope::CurrentUser,
+            &mut world.events
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn detection_preserves_pending_work_and_rejects_cross_account_replay() {
+    let (mut world, mut plan) = World::upgrade();
+    plan.choices.scope = Scope::AllUsers;
+    plan.existing.as_mut().unwrap().scope = Scope::AllUsers;
+    world.registry.sid = "S-1-A".into();
+    world.registry.die_after = Some(1);
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || world.execute(&Engine::new(vec![]), &plan)
+        ))
+        .is_err()
+    );
+    let before = world.fs.snapshot();
+    let keys = world.registry.keys.clone();
+    let _ = detect::detect(
+        &mut world.registry,
+        &mut world.fs,
+        &plan.manifest.product,
+        &mut world.events,
+    );
+    world.registry.sid = "S-1-B".into();
+    assert!(
+        nyanpasu_installer_core::integration::recover_selected(
+            &plan.manifest.product,
+            Scope::AllUsers,
+            &plan.choices.directory,
+            &mut world.registry,
+            &mut world.shell,
+            &mut world.fs,
+            &mut world.events
+        )
+        .is_err()
+    );
+    assert_eq!(world.fs.snapshot(), before);
+    assert_eq!(world.registry.keys, keys);
+}
+
+#[test]
+fn same_product_msi_and_concurrent_setup_are_rejected() {
+    let (mut world, plan) = World::setup();
+    let p = &plan.manifest.product;
+    let msi = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{00000000-1111-2222-3333-000000000000}";
+    let foreign = msi.replace("1111", "0000");
+    world.registry.unreadable = Some(foreign.clone());
+    world
+        .registry
+        .keys
+        .insert((Hive::CurrentUser, foreign), Key::new());
+    detect::reject_msi(&mut world.registry, p).unwrap();
+    world.registry.keys.insert(
+        (Hive::LocalMachine32, msi.into()),
+        [
+            ("DisplayName".into(), Value::String(p.name.clone())),
+            ("Publisher".into(), Value::String(p.manufacturer.clone())),
+            (
+                "UninstallString".into(),
+                Value::String("MsiExec.exe /X{...}".into()),
+            ),
+        ]
+        .into(),
+    );
+    assert!(detect::reject_msi(&mut world.registry, p).is_err());
+    world.registry.keys.clear();
+    world
+        .registry
+        .keys
+        .insert((Hive::CurrentUser, detect::uninstall_key(p)), Key::new());
+    assert!(world.execute(&Engine::new(vec![]), &plan).is_err());
+    assert!(world.fs.files.is_empty());
+}
+
+#[test]
+fn extension_cli_probe_snapshot_apply_and_rollback_use_one_engine() {
+    use nyanpasu_installer_core::{
+        engine::Probe,
+        integration::{Error, HookJournal},
+        options::{HookOptionSpec, Options},
+    };
+    struct Extension;
+    impl Plugin for Extension {
+        fn name(&self) -> &'static str {
+            "Extension"
+        }
+        fn options(&self) -> &'static [HookOptionSpec] {
+            &[HookOptionSpec {
+                id: "test",
+                enable: "/TEST",
+                disable: "/NO_TEST",
+                interactive: false,
+                unattended: false,
+                shortcut: false,
+            }]
+        }
+        fn probe_defaults(
+            &self,
+            _: &ExistingInstall,
+            _: &Manifest,
+            _: &mut Probe<'_>,
+            options: &mut Options,
+        ) -> io::Result<()> {
+            options.get_mut("test").unwrap().checked = true;
+            Ok(())
+        }
+        fn apply(
+            &self,
+            plan: &Plan,
+            cx: &mut Context<'_>,
+            journal: &mut HookJournal,
+        ) -> Result<(), Error> {
+            journal.preference(cx, plan, "Extension", Some(Value::Dword(1)))?;
+            Err(Error::Registry {
+                hive: Hive::CurrentUser,
+                path: "forced".into(),
+                source: injected(),
+            })
+        }
+    }
+    let engine = Engine::new(vec![Box::new(Extension)]);
+    let (mut world, plan) = World::upgrade();
+    let args = engine.parse("/TEST").unwrap();
+    assert!(args.options["test"]);
+    let mut wizard = Wizard::new(
+        args,
+        plan.existing,
+        plan.manifest,
+        defaults(),
+        Workflow::Setup,
+    )
+    .unwrap();
+    wizard
+        .probe_options(&engine, &mut world.registry, &mut world.shell)
+        .unwrap();
+    let snapshot = Plan::from_wizard(&wizard);
+    assert!(snapshot.choices.options["test"].checked);
+    assert!(world.execute(&engine, &snapshot).is_err());
+    assert!(
+        !world
+            .registry
+            .keys
+            .values()
+            .any(|k| k.contains_key("Extension"))
+    );
+}
+
+#[test]
+fn concurrent_path_same_value_never_claimed_or_undone() {
+    for fail in [false, true] {
+        let (mut world, mut plan) = World::setup();
+        plan.manifest.plugins.cli_path = true;
+        let env = (Hive::CurrentUser, "Environment".into());
+        let added = expandable(&plan.choices.directory.to_string_lossy());
+        world.registry.path_race = Some(added.clone());
+        world.registry.fail_at = fail.then_some(1);
+        assert_eq!(world.execute(&Engine::new(vec![]), &plan).is_err(), fail);
+        assert_eq!(world.registry.keys[&env]["PATH"], added);
+        if !fail {
+            let record =
+                InstallRecord::from_json(world.fs.bytes("/install/install-manifest.json").unwrap())
+                    .unwrap();
+            assert!(!record.receipts.path_owned);
+        }
+    }
+}
+
+#[test]
+fn deselecting_autostart_removes_only_our_approved_value() {
+    use nyanpasu_installer_core::{
+        options,
+        system_state::{APPROVED, RUN},
+    };
+    let (mut world, mut plan) = World::upgrade();
+    plan.manifest.plugins.run_value = Some("Launch".into());
+    plan.args = Args::parse("/NO_AUTOSTART /NS").unwrap();
+    plan.choices.options = options::defaults(&plan.args, true, None);
+    assert!(plan.choices.options[options::DESKTOP].disabled);
+    assert!(!plan.choices.options[options::AUTO].disabled);
+    world.registry.keys.insert(
+        (Hive::CurrentUser, RUN.into()),
+        [(
+            "LAUNCH".into(),
+            Value::String("/install/old.exe --flag".into()),
+        )]
+        .into(),
+    );
+    world.registry.keys.insert(
+        (Hive::CurrentUser, APPROVED.into()),
+        [
+            ("Launch".into(), Value::Dword(1)),
+            ("Sibling".into(), Value::Dword(2)),
+        ]
+        .into(),
+    );
+    world.execute(&Engine::new(vec![]), &plan).unwrap();
+    assert!(world.registry.keys[&(Hive::CurrentUser, RUN.into())].is_empty());
+    assert_eq!(
+        world.registry.keys[&(Hive::CurrentUser, APPROVED.into())],
+        [("Sibling".into(), Value::Dword(2))].into()
+    );
+}
+
+#[test]
+fn another_installation_protects_shared_user_data() {
+    let (mut world, mut plan) = World::upgrade();
+    plan.mode = Mode::Uninstall;
+    plan.update = false;
+    plan.choices.remove_data = true;
+    world.registry.keys.insert(
+        (
+            Hive::LocalMachine,
+            detect::uninstall_key(&plan.manifest.product),
+        ),
+        Key::new(),
+    );
+    plugins::remove_app_data::RemoveAppData
+        .on(Phase::AfterUninstall, &plan, &mut world.context())
+        .unwrap();
+    assert!(world.commands.tasks.is_empty());
+    assert!(world.events.events.iter().any(|e| matches!(
+        e,
+        Event::Warning {
+            plugin: "RemoveAppData",
+            ..
+        }
+    )));
+}
+
+#[test]
+fn locked_inventory_rejects_unexpected_missing_and_changed_records() {
+    let engine = Engine::new(plugins::builtins());
+    let record = "/install/install-manifest.json";
+    let check = |mut world: World, plan: Plan| {
+        let before = world.fs.files.clone();
+        let error = world.execute(&engine, &plan).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                nyanpasu_installer_core::engine::Error::Location { .. }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(before, world.fs.files);
+    };
+    let (mut world, plan) = World::setup();
+    world.fs.seed(record, br#"{"format_version":99}"#);
+    check(world, plan);
+    let (world, mut plan) = World::upgrade();
+    plan.existing.as_mut().unwrap().kind = InstallKind::Nsis;
+    check(world, plan);
+    let (mut world, plan) = World::upgrade();
+    world.fs.files.remove(&path_key(Path::new(record)));
+    check(world, plan);
+    let (mut world, plan) = World::upgrade();
+    let mut changed = InstallRecord::from_json(world.fs.bytes(record).unwrap()).unwrap();
+    changed.fixed_webview = Some(false);
+    world.fs.seed(record, &changed.to_json().unwrap());
+    check(world, plan);
+    let (mut world, mut plan) = World::upgrade();
+    plan.existing.as_mut().unwrap().kind = InstallKind::known_files(b"bad record");
+    world.fs.seed(record, b"changed");
+    check(world, plan);
+}
+
+#[test]
+fn interrupted_retirement_retries_only_unchanged_repair_files() {
+    let engine = Engine::new(plugins::builtins());
+    for name in ["uninstall.exe", "record.json", "retired.json"] {
+        let (mut world, mut plan) = World::upgrade();
+        plan.mode = Mode::Uninstall;
+        plan.update = false;
+        let path = format!("/install/.nyanpasu-repair/{name}");
+        world.fs.locked_file = Some(path.clone());
+        assert!(world.execute(&engine, &plan).is_err());
+        assert!(!world.registry.keys.contains_key(&(
+            Hive::CurrentUser,
+            detect::uninstall_key(&plan.manifest.product)
+        )));
+        let saved = world.fs.bytes(&path).unwrap().to_vec();
+        world.fs.locked_file = None;
+        world.fs.seed(&path, b"replacement");
+        assert!(world.execute(&engine, &plan).is_err());
+        assert_eq!(world.fs.bytes(&path), Some(b"replacement".as_slice()));
+        world.fs.seed(&path, &saved);
+        world.execute(&engine, &plan).unwrap();
+        assert!(
+            !world
+                .fs
+                .files
+                .keys()
+                .any(|p| p.contains(".nyanpasu-repair"))
+        );
+        assert!(world.fs.bytes("/install/user.txt").is_some());
+    }
+}
+
+#[test]
+fn service_retry_keeps_arp_until_residue_is_reconciled() {
+    let (mut world, mut plan) = World::upgrade();
+    let engine = Engine::new(plugins::builtins());
+    plan.mode = Mode::Uninstall;
+    plan.update = false;
+    plan.manifest.plugins.service = Some(ServiceOptions {
+        name: "test-service".into(),
+        path: "{ProgramData}/b1/service.exe".into(),
+        data_dir: "{ProgramData}/b1".into(),
+    });
+    let key = (
+        Hive::CurrentUser,
+        detect::uninstall_key(&plan.manifest.product),
+    );
+    world.commands.pending = true;
+    world.commands.exit = 1;
+    assert!(world.execute(&engine, &plan).is_err());
+    world.commands.tasks.clear();
+    world.commands.pending = false;
+    assert!(world.execute(&engine, &plan).is_err());
+    assert!(matches!(
+        world.commands.tasks[0].0.as_slice(),
+        [Task::RemoveService { .. }]
+    ));
+    assert!(world.registry.keys[&key].contains_key("PendingCleanup"));
+    world.commands.exit = 0;
+    world.execute(&engine, &plan).unwrap();
+    assert!(!world.registry.keys.contains_key(&key));
 }

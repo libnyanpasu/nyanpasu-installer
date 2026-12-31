@@ -51,12 +51,6 @@ msgstr "{} 설치"
 msgid "Version {}"
 msgstr "버전 {}"
 
-msgid "By installing, you agree to the GNU GPL v3.0 license"
-msgstr "설치하면 GNU GPL v3.0 라이선스에 동의하게 됩니다"
-
-msgid "GNU GPL v3.0 license"
-msgstr "GNU GPL v3.0 라이선스"
-
 msgid "Install for"
 msgstr "설치 대상"
 
@@ -359,3 +353,18 @@ msgstr "설치 위치 확인"
 
 msgid "Change location"
 msgstr "위치 변경"
+
+msgid "Add the CLI to PATH"
+msgstr "PATH에 CLI 추가"
+
+msgid "Create a Start menu shortcut"
+msgstr "시작 메뉴에 바로 가기 만들기"
+
+msgid "Start automatically at sign-in"
+msgstr "로그인 시 자동 시작"
+
+msgid "Folders relocated using storage-location.yaml will be kept."
+msgstr "storage-location.yaml로 이동한 외부 폴더는 삭제되지 않습니다."
+
+msgid "By installing, you agree to the license"
+msgstr "설치하면 라이선스에 동의하게 됩니다"

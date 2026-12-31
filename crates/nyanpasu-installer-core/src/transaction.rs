@@ -68,12 +68,19 @@ pub trait Fs: Send {
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove_file(&mut self, path: &Path) -> io::Result<()>;
     fn remove_empty_dir(&mut self, path: &Path) -> io::Result<()>;
+    fn defer_uninstall_backup(&mut self, _work: &Path, _name: &str) -> io::Result<()> {
+        Ok(())
+    }
     fn remove_tree(&mut self, path: &Path) -> io::Result<()>;
 }
 
 /// Streaming payload access in installed-file order. The adapter verifies/skips
 /// auxiliary entries and forwards installed entries to the supplied staging writer.
 pub trait Payload: Send {
+    /// Signed bare head, independent of the install file stream.
+    fn repair_stub(&mut self) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
     fn extract(&mut self, index: usize, output: &mut dyn Write) -> io::Result<()>;
     /// Verify remaining auxiliaries and stream termination/checksum before replacing files.
     fn finish(&mut self) -> io::Result<()>;
@@ -162,8 +169,20 @@ pub(crate) fn validate_set<'a>(paths: impl IntoIterator<Item = &'a str>) -> Resu
 /// of truth for completed moves, making replay safe after another interrupted recovery.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct DiskJournal {
+    #[serde(default)]
+    transaction_id: String,
     original: Vec<String>,
     incoming: Vec<String>,
+}
+
+pub(crate) fn matches_transaction(fs: &mut dyn Fs, work: &Path, id: &str) -> io::Result<bool> {
+    let Some(bytes) = fs.read_file(&work.join("journal.json"))? else {
+        return Ok(false);
+    };
+    Ok(serde_json::from_slice::<DiskJournal>(&bytes)
+        .map_err(io::Error::other)?
+        .transaction_id
+        == id)
 }
 
 // Never erase the commit decision before deleting backups: recursive deletion can
@@ -174,6 +193,36 @@ fn purge_completed(fs: &mut dyn Fs, work: &Path) -> io::Result<()> {
     fs.remove_file(&work.join("journal.json"))?;
     fs.remove_file(&work.join("committed"))?;
     fs.remove_tree(work)
+}
+
+/// Include committed backups from earlier updates whose running helpers never exited.
+pub fn defer_committed(fs: &mut dyn Fs, root: &Path, names: &[String]) -> io::Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    for work in fs.children(root)? {
+        let Some(dir) = work
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| s.starts_with(TXN_PREFIX))
+        else {
+            continue;
+        };
+        fs.validate_path(root, dir)?;
+        if !fs.exists(&work.join("committed"))? {
+            continue;
+        }
+        for name in names {
+            if name.contains(['/', '\\']) || validate_relative(name).is_err() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid preserved executable name",
+                ));
+            }
+            fs.defer_uninstall_backup(&work, name)?;
+        }
+    }
+    Ok(())
 }
 
 /// Recover stale transactions before detection/execution. Committed cleanup only warns.
@@ -278,6 +327,21 @@ pub struct ChangeSet<'a> {
 }
 
 impl Transaction {
+    pub(crate) fn work(&self) -> &Path {
+        &self.work
+    }
+    pub(crate) fn write_record(
+        &self,
+        fs: &mut dyn Fs,
+        record: &InstallRecord,
+    ) -> Result<(), Error> {
+        let path = self.root.join(RECORD_NAME);
+        let bytes = record
+            .to_json()
+            .map_err(|e| file_error(FileStep::EncodeRecord, &path, io::Error::other(e)))?;
+        fs.write_file(&path, &mut bytes.as_slice())
+            .map_err(|e| file_error(FileStep::WriteRecord, &path, e))
+    }
     fn mkdirs(&mut self, fs: &mut dyn Fs, path: &Path) -> Result<(), Error> {
         let mut missing = Vec::new();
         let mut current = path;
@@ -308,6 +372,15 @@ impl Transaction {
         events: &mut dyn Events,
         change: ChangeSet<'_>,
     ) -> Result<Self, Error> {
+        Self::apply_inner_plan(fs, payload, events, change, false)
+    }
+    pub(crate) fn apply_inner_plan(
+        fs: &mut dyn Fs,
+        payload: &mut dyn Payload,
+        events: &mut dyn Events,
+        change: ChangeSet<'_>,
+        retain_record: bool,
+    ) -> Result<Self, Error> {
         let ChangeSet {
             root,
             files,
@@ -337,7 +410,7 @@ impl Transaction {
             owns_backup: false,
             old_files: old_files.to_vec(),
         };
-        if let Err(error) = tx.apply_inner(fs, payload, events, change) {
+        if let Err(error) = tx.apply_inner(fs, payload, events, change, retain_record) {
             let failures = tx.rollback(fs, events);
             return Err(if failures.is_empty() {
                 error
@@ -357,6 +430,7 @@ impl Transaction {
         payload: &mut dyn Payload,
         events: &mut dyn Events,
         change: ChangeSet<'_>,
+        retain_record: bool,
     ) -> Result<(), Error> {
         let ChangeSet {
             files,
@@ -368,12 +442,14 @@ impl Transaction {
             .iter()
             .map(|f| f.path.as_str())
             .chain(old_files.iter().map(String::as_str))
-            .chain([RECORD_NAME])
+            .chain((!retain_record).then_some(RECORD_NAME))
         {
             fs.validate_path(&self.root, name)
                 .map_err(|source| file_error(FileStep::Validate, &self.root.join(name), source))?;
         }
         self.mkdirs(fs, &self.root.clone())?;
+        fs.lock_install(&self.root)
+            .map_err(|e| file_error(FileStep::Inspect, &self.root, e))?;
         self.work = fs
             .work_dir(&self.root)
             .map_err(|source| file_error(FileStep::CreateDirectory, &self.root, source))?;
@@ -465,7 +541,7 @@ impl Transaction {
             .iter()
             .map(String::as_str)
             .chain(files.iter().map(|f| f.path.as_str()))
-            .chain([RECORD_NAME])
+            .chain((!retain_record).then_some(RECORD_NAME))
         {
             affected
                 .entry(name.to_lowercase())
@@ -482,6 +558,12 @@ impl Transaction {
             }
         }
         let journal = DiskJournal {
+            transaction_id: self
+                .work
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
             original,
             incoming: files
                 .iter()

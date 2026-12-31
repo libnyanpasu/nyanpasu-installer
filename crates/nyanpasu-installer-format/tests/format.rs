@@ -235,7 +235,12 @@ fn seekable_locator_patching_and_wire_enum_values() {
 
 #[test]
 fn json_record_known_nsis_and_path_validation() {
-    let record = InstallRecord::from_manifest(&manifest(), Default::default()).unwrap();
+    let record = InstallRecord::from_manifest(
+        &manifest(),
+        Default::default(),
+        std::path::Path::new("/test"),
+    )
+    .unwrap();
     assert_eq!(record.installed_paths, ["test.exe", "resources/日本語.txt"]);
     assert_eq!(
         InstallRecord::from_json(&record.to_json().unwrap()).unwrap(),
@@ -323,16 +328,32 @@ fn uninstall_record_rejects_unknown_versions_and_unsafe_integration_identity() {
         data_dir: "{ProgramData}/test".into(),
     });
     m.installer.app_data.dirs = vec!["{AppData}/test".into()];
-    let record =
-        InstallRecord::from_manifest(&m, nyanpasu_installer_format::record::Scope::AllUsers)
-            .unwrap();
+    let record = InstallRecord::from_manifest(
+        &m,
+        nyanpasu_installer_format::record::Scope::AllUsers,
+        std::path::Path::new("/test"),
+    )
+    .unwrap();
     let decoded = InstallRecord::from_json(&record.to_json().unwrap()).unwrap();
     assert_eq!(decoded.installer, m.installer);
     assert_eq!(
         decoded.scope,
         nyanpasu_installer_format::record::Scope::AllUsers
     );
-    for version in [0, 1, 3, u16::MAX] {
+    let mut old = serde_json::to_value(&record).unwrap();
+    old["format_version"] = serde_json::json!(2);
+    for field in [
+        "fixed_webview",
+        "instance",
+        "receipts",
+        "hashes",
+        "extensions",
+    ] {
+        old.as_object_mut().unwrap().remove(field);
+    }
+    let old = InstallRecord::from_json(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(old.extensions.is_empty() && !old.receipts.path_owned);
+    for version in [0, 1, 4, u16::MAX] {
         let mut record = record.clone();
         record.format_version = version;
         assert!(InstallRecord::from_json(&serde_json::to_vec(&record).unwrap()).is_err());

@@ -135,8 +135,22 @@ fn vc_pack_embeds_auxiliary_and_excludes_it_from_requirement_scan() {
             .manifest
             .entries
             .iter()
-            .all(|e| !e.path.starts_with("__aux/"))
+            .all(|e| !e.path.starts_with(".nyanpasu-aux/vc_"))
     );
+    let runtime = dir.path().join("runtime");
+    write(runtime.join("msedgewebview2.exe"), pe());
+    args.webview2 = WebView2Source::Fixed(Some(runtime));
+    write(
+        args.app_dir.join("vc_redist.x64.exe"),
+        b"offline redistributable fixture",
+    );
+    for mode in ["auto", "embed"] {
+        args.vc_redist = mode.parse().unwrap();
+        assert_eq!(
+            pack::pack(&args).unwrap().manifest.vc_redist,
+            Some(VcRedistMode::Embed)
+        );
+    }
     args.vc_redist = VcRedistSource::Embed(redist);
     let packed = pack::pack(&args).unwrap();
     assert_eq!(
@@ -239,7 +253,7 @@ fn fixture() -> (TempDir, PackArgs) {
     write(dir.path().join("icons/icon.ico"), ico([10, 20, 30, 255]));
     write(dir.path().join("stub.exe"), pe());
     let args = PackArgs {
-        tauri_config: dir.path().join("tauri.conf.json"),
+        tauri_config: Some(dir.path().join("tauri.conf.json")),
         config: vec![],
         installer_config: dir.path().join("installer.toml"),
         target: TARGET.into(),
@@ -406,6 +420,7 @@ fn end_to_end_all_variants_and_signing_order() {
     );
 
     args.webview2 = WebView2Source::Fixed(None);
+    write(dir.path().join("WebView2/msedgewebview2.exe"), pe());
     args.webview2_bootstrapper = None;
     write(
         dir.path().join("WebView2/sub/runtime.dll"),
@@ -426,11 +441,19 @@ fn end_to_end_all_variants_and_signing_order() {
 #[test]
 fn resource_mapping_and_installer_placeholders() {
     let (dir, args) = fixture();
-    let mut config = config::load_tauri(&args.tauri_config, &[]).unwrap();
+    let mut config = config::load_tauri(args.tauri_config.as_ref().unwrap(), &[]).unwrap();
     config.bundle.resources = Some(
         serde_json::from_value(json!({"resources":"mapped", "license.txt":"renamed.txt"})).unwrap(),
     );
-    let files = collect(&config, dir.path(), &args.app_dir, TARGET, None, None).unwrap();
+    let files = collect(
+        &(&config).into(),
+        dir.path(),
+        &args.app_dir,
+        TARGET,
+        None,
+        None,
+    )
+    .unwrap();
     assert!(
         files
             .iter()
@@ -438,7 +461,15 @@ fn resource_mapping_and_installer_placeholders() {
     );
     assert!(files.iter().any(|f| f.destination == "renamed.txt"));
     config.bundle.resources = Some(serde_json::from_value(json!(["resources/**/*.txt"])).unwrap());
-    let files = collect(&config, dir.path(), &args.app_dir, TARGET, None, None).unwrap();
+    let files = collect(
+        &(&config).into(),
+        dir.path(),
+        &args.app_dir,
+        TARGET,
+        None,
+        None,
+    )
+    .unwrap();
     assert!(
         files
             .iter()
@@ -526,9 +557,9 @@ fn assert_resources(bytes: &[u8], config: &TauriConfig, icon: &[u8]) {
 #[test]
 fn replaces_existing_icon_group_and_version_info_in_pe() {
     let (dir, args) = fixture();
-    let mut config = config::load_tauri(&args.tauri_config, &[]).unwrap();
+    let mut config = config::load_tauri(args.tauri_config.as_ref().unwrap(), &[]).unwrap();
     let icon_path = dir.path().join("icons/icon.ico");
-    let mut bytes = resources::rewrite(&pe(), &config, &icon_path).unwrap();
+    let mut bytes = resources::rewrite(&pe(), &(&config).into(), &icon_path).unwrap();
     let mut image = editpe::Image::parse(bytes.as_slice()).unwrap();
     let mut resource = image.resource_directory().unwrap().clone();
     resource
@@ -540,7 +571,7 @@ fn replaces_existing_icon_group_and_version_info_in_pe() {
     config.product_name = "Replacement Product".into();
     let icon = ico([99, 88, 77, 255]);
     write(&icon_path, &icon);
-    let bytes = resources::rewrite(&bytes, &config, &icon_path).unwrap();
+    let bytes = resources::rewrite(&bytes, &(&config).into(), &icon_path).unwrap();
     assert_resources(&bytes, &config, &icon);
     let image = editpe::Image::parse(bytes.as_slice()).unwrap();
     assert_eq!(
@@ -571,14 +602,14 @@ fn editpe_replaces_resources_in_a_real_rustc_linked_pe() {
         ),
         "stub",
     );
-    let mut config = config::load_tauri(&args.tauri_config, &[]).unwrap();
+    let mut config = config::load_tauri(args.tauri_config.as_ref().unwrap(), &[]).unwrap();
     let icon_path = dir.path().join("icons/icon.ico");
     let original = fs::read(&stub).unwrap();
-    let first = resources::rewrite(&original, &config, &icon_path).unwrap();
+    let first = resources::rewrite(&original, &(&config).into(), &icon_path).unwrap();
     write(&icon_path, ico([90, 80, 70, 255]));
     config.version = "2.3.4-rc.2".into();
     config.product_name = "Real PE replacement".into();
-    let second = resources::rewrite(&first, &config, &icon_path).unwrap();
+    let second = resources::rewrite(&first, &(&config).into(), &icon_path).unwrap();
     assert_resources(&second, &config, &fs::read(icon_path).unwrap());
     let rewritten = dir.path().join("rewritten.exe");
     write(&rewritten, &second);
@@ -674,9 +705,14 @@ fn arm64_fixed_explicit_and_input_validation() {
     ));
     let mut arm_stub = pe();
     arm_stub[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
-    write(&args.stub, arm_stub);
+    write(&args.stub, &arm_stub);
     let runtime = dir.path().join("explicit-runtime");
     write(runtime.join("runtime.dll"), b"arm runtime");
+    args.webview2 = WebView2Source::Fixed(Some(runtime.clone()));
+    assert!(pack::pack(&args).is_err());
+    write(runtime.join("msedgewebview2.exe"), pe());
+    assert!(pack::pack(&args).is_err());
+    write(runtime.join("msedgewebview2.exe"), arm_stub);
     args.webview2 = WebView2Source::Fixed(Some(runtime));
     let output = pack::pack(&args).unwrap();
     assert_eq!(
@@ -717,7 +753,7 @@ fn config_overrides_are_applied_in_order_and_defaults_match_tauri() {
         r#"{"version":"4.0.0","bundle":{"windows":{"nsis":{"installMode":"perMachine"}}}}"#,
     );
     args.config = vec![dir.path().join("one.json"), dir.path().join("two.json")];
-    let config = config::load_tauri(&args.tauri_config, &args.config).unwrap();
+    let config = config::load_tauri(args.tauri_config.as_ref().unwrap(), &args.config).unwrap();
     assert_eq!(config.version, "4.0.0");
     assert_eq!(config.manufacturer(), "test");
     assert_eq!(config.bundle.windows.allow_downgrades, Some(false));
@@ -753,7 +789,7 @@ fn cli_pack_accepts_ordered_overrides_and_bootstrapper() {
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_nyanpasu-bundler"))
         .arg("pack")
         .arg("--tauri-config")
-        .arg(&args.tauri_config)
+        .arg(args.tauri_config.as_ref().unwrap())
         .arg("-c")
         .arg(dir.path().join("one.json"))
         .arg("-c")
@@ -806,7 +842,8 @@ fn production_plugin_options_parse_and_round_trip() {
     let options = nyanpasu_bundler::config::load_installer(&path).unwrap();
     assert_eq!(options.processes.graceful_timeout_ms, 10000);
     assert_eq!(options.processes.graceful, ["Clash Nyanpasu.exe"]);
-    assert_eq!(options.system_proxy.servers, ["127.0.0.1:*"]);
+    assert!(options.system_proxy.servers.is_empty());
+    assert!(options.integrations.cli_path);
     assert_eq!(
         options.service.as_ref().unwrap().name,
         "moe.elaina.nyanpasu-service"
@@ -981,4 +1018,29 @@ fn only_the_app_the_uninstaller_and_listed_files_are_signed() {
         pack::pack(&args),
         Err(pack::Error::SelectSigned { .. })
     ));
+}
+
+#[test]
+fn native_package_needs_neither_tauri_marker_nor_webview() {
+    let (_dir, mut args) = fixture();
+    args.tauri_config = None;
+    args.webview2 = WebView2Source::None;
+    args.updater_zip = false;
+    write(
+        &args.installer_config,
+        r#"[package]
+product-name="Sample"
+manufacturer="Publisher"
+identifier="org.example.sample"
+executable="sample.exe"
+version="1.0.0"
+icon="icons/icon.ico"
+"#,
+    );
+    write(args.app_dir.join("sample.exe"), pe());
+    let output = pack::pack(&args).unwrap();
+    let (manifest, files) = unpack(&output.setup);
+    assert_eq!(manifest.webview2, WebView2Mode::None);
+    assert_eq!(files["sample.exe"], pe());
+    assert_eq!(manifest.installer, Default::default());
 }
