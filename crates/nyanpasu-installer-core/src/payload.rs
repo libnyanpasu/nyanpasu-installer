@@ -38,6 +38,15 @@ impl<R: Read> StreamPayload<R> {
     }
 }
 impl<R: Read + Send> Payload for StreamPayload<R> {
+    fn repair_stub(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let mut bytes = vec![];
+        let write = self
+            .uninstaller
+            .take()
+            .ok_or_else(|| io::Error::other("no repair stub in setup"))?;
+        write(&mut bytes)?;
+        Ok(Some(bytes))
+    }
     fn extract(&mut self, index: usize, mut output: &mut dyn Write) -> io::Result<()> {
         if index != self.installed {
             return Err(io::Error::other("out-of-order payload access"));

@@ -71,6 +71,50 @@ impl WindowsFs {
     }
 }
 impl Fs for WindowsFs {
+    fn defer_uninstall_backup(&mut self, work: &Path) -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        let cli = work.join("backup/nyanpasu-cli.exe");
+        Self::reject_reparse(&cli)?;
+        if !cli.try_exists()? || !work.join("committed").try_exists()? {
+            return Ok(());
+        }
+        // Only the locked CLI, journal and empty parents. Never recursively delete.
+        let ps = PathBuf::from(
+            std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?,
+        )
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let script = r#"
+$work=$env:NYANPASU_COMMITTED_WORK
+$backup=Join-Path $work 'backup'
+$cli=Join-Path $backup 'nyanpasu-cli.exe'
+$marker=Join-Path $work 'committed'
+while ([IO.File]::Exists($marker)) {
+    try { [IO.File]::Delete($cli); break } catch { Start-Sleep -Seconds 2 }
+}
+if ([IO.File]::Exists($marker) -and ![IO.File]::Exists($cli)) {
+    try {
+        [IO.Directory]::Delete($backup)
+        [IO.File]::Delete((Join-Path $work 'journal.json'))
+        [IO.File]::Delete($marker)
+        [IO.Directory]::Delete($work)
+        [IO.Directory]::Delete((Split-Path -Parent $work))
+    } catch {}
+}
+"#;
+        std::process::Command::new(ps)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .env("NYANPASU_COMMITTED_WORK", work)
+            .creation_flags(0x08000000)
+            .spawn()?;
+        Ok(())
+    }
     fn lock_install(&mut self, root: &Path) -> io::Result<()> {
         use std::os::windows::fs::OpenOptionsExt;
         Self::reject_reparse(root)?;
@@ -196,7 +240,16 @@ impl Fs for WindowsFs {
     fn remove_tree(&mut self, path: &Path) -> io::Result<()> {
         Self::reject_reparse(path)?;
         // Never follow a reparse child while deleting a configured data/work directory.
-        for child in self.children(path)? {
+        // A running CLI may be the only locked backup. Remove its siblings
+        // first so the deferred helper only has empty parents left to delete.
+        let mut children = self.children(path)?;
+        if path.file_name().is_some_and(|n| n == "backup") {
+            children.sort_by_key(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("nyanpasu-cli.exe"))
+            });
+        }
+        for child in children {
             Self::reject_reparse(&child)?;
             if child.is_dir() {
                 self.remove_tree(&child)?;

@@ -20,6 +20,7 @@ use crate::{
 
 /// Process operations must enforce scope: CurrentUser means current user session only.
 pub trait Processes: Send {
+    fn select_instance(&mut self, _directory: &Path) {}
     fn preserve_running(&mut self, _names: &[String]) {}
     fn graceful_stop(
         &mut self,
@@ -56,6 +57,9 @@ pub trait Commands: Send {
         Ok(Box::new(LocalCleanup(tasks)))
     }
     /// Read-only detection must precede any UAC request.
+    fn may_stop_service(&mut self, _task: &crate::system_state::Task) -> io::Result<bool> {
+        Ok(true)
+    }
     fn task_pending(&mut self, task: &crate::system_state::Task) -> io::Result<bool>;
     fn tasks(
         &mut self,
@@ -100,6 +104,15 @@ pub fn builtins() -> Vec<Box<dyn Hook>> {
         Box::new(webview::WebView2),
         Box::new(crate::vc_runtime::VcRuntime),
     ]
+}
+
+fn service_owner(plan: &Plan, cx: &Context<'_>) -> crate::system_state::ServiceOwner {
+    crate::system_state::ServiceOwner {
+        directory: plan.choices.directory.clone(),
+        scope: plan.choices.scope,
+        sid: cx.registry.interactive_account().unwrap_or_default(),
+        arp: crate::detect::uninstall_key(&plan.manifest.product),
+    }
 }
 
 fn warn(cx: &mut Context<'_>, phase: Phase, plugin: &'static str, error: impl std::fmt::Display) {
@@ -148,6 +161,27 @@ pub mod stop_core {
                     path: path.clone(),
                     source,
                 })? {
+                    let task = crate::system_state::Task::RemoveService {
+                        name: service.name.clone(),
+                        executable: path.clone(),
+                        data_dir: cx.folders.resolve(&service.data_dir).map_err(|source| {
+                            Error::Resolve {
+                                path: service.data_dir.clone(),
+                                source,
+                            }
+                        })?,
+                        owner: service_owner(plan, cx),
+                    };
+                    if !cx
+                        .commands
+                        .may_stop_service(&task)
+                        .map_err(|source| Error::Stop {
+                            path: path.clone(),
+                            source,
+                        })?
+                    {
+                        return Ok(());
+                    }
                     let code = cx
                         .commands
                         .run(&path, &["rpc", "stop-core"], RunAs::Current)
@@ -201,6 +235,7 @@ pub mod stop_processes {
                 return Ok(());
             }
             let directory = &plan.choices.directory;
+            cx.processes.select_instance(directory);
             let scope = plan.choices.scope;
             let error = |step, source| Error::Process {
                 step,
@@ -277,6 +312,7 @@ pub mod graceful_stop {
             if matches!(phase, Phase::StopApp | Phase::BeforeUninstall)
                 && !plan.manifest.plugins.graceful.is_empty()
             {
+                cx.processes.select_instance(&plan.choices.directory);
                 let graceful = plan
                     .manifest
                     .plugins
@@ -330,9 +366,13 @@ pub(crate) fn run_tasks(
     match cx.commands.tasks(tasks, context) {
         Ok(BatchOutcome::Declined) => Ok(false),
         Ok(BatchOutcome::Completed(batch)) => {
-            let mut failed = false;
+            let mut failed =
+                batch.exit_code != 0 || !batch.outcomes.iter().map(|o| &o.task).eq(tasks);
             for outcome in batch.outcomes {
                 match outcome.result {
+                    Ok(result) if result.starts_with("preserved:") => {
+                        warn(cx, phase, plugin, result)
+                    }
                     Ok(result) => cx.events.emit(Event::SystemTask {
                         task: format!("{:?}", outcome.task),
                         outcome: result,
@@ -357,19 +397,35 @@ pub(crate) fn run_tasks(
 
 /// Dropping the permit aborts the waiting broker without executing any task.
 pub trait AuthorizedCleanup: Send {
-    fn commit(self: Box<Self>, cx: &mut Context<'_>) -> Result<(), PluginError>;
+    fn commit(
+        self: Box<Self>,
+        cx: &mut Context<'_>,
+        completed: &mut Vec<crate::system_state::Task>,
+    ) -> Result<(), PluginError>;
 }
 pub(crate) struct LocalCleanup(pub Vec<crate::system_state::Task>);
 impl AuthorizedCleanup for LocalCleanup {
-    fn commit(self: Box<Self>, cx: &mut Context<'_>) -> Result<(), PluginError> {
-        if !run_tasks(
-            cx,
-            Phase::AfterUninstall,
-            "PrivilegedTeardown",
-            &self.0,
-            crate::system_state::TaskContext::Elevated,
-        )? {
-            return Err(io::Error::other("elevation declined").into());
+    fn commit(
+        self: Box<Self>,
+        cx: &mut Context<'_>,
+        completed: &mut Vec<crate::system_state::Task>,
+    ) -> Result<(), PluginError> {
+        let mut failed = false;
+        for task in self.0 {
+            match run_tasks(
+                cx,
+                Phase::AfterUninstall,
+                "PrivilegedTeardown",
+                std::slice::from_ref(&task),
+                crate::system_state::TaskContext::Elevated,
+            ) {
+                Ok(true) => completed.push(task),
+                Ok(false) => return Err(io::Error::other("elevation declined").into()),
+                Err(_) => failed = true,
+            }
+        }
+        if failed {
+            return Err(io::Error::other("privileged cleanup incomplete").into());
         }
         Ok(())
     }
@@ -394,34 +450,27 @@ pub mod remove_service {
             let opt = &plan.manifest.plugins;
             let mut tasks = vec![];
             if let Some(s) = &opt.service {
-                let other = if plan.choices.scope == Scope::CurrentUser {
-                    Scope::AllUsers
-                } else {
-                    Scope::CurrentUser
-                };
-                let shared = cx
-                    .registry
-                    .read_key(
-                        other.into(),
-                        &crate::detect::uninstall_key(&plan.manifest.product),
-                    )?
-                    .is_some();
                 let task = Task::RemoveService {
+                    owner: service_owner(plan, cx),
                     name: s.name.clone(),
                     executable: cx.folders.resolve(&s.path)?,
                     data_dir: cx.folders.resolve(&s.data_dir)?,
                 };
-                if !shared && cx.commands.task_pending(&task)? {
+                if cx.commands.task_pending(&task)? {
                     tasks.push(task)
+                } else {
+                    warn(
+                        cx,
+                        Phase::BeforeUninstall,
+                        self.name(),
+                        "no exclusive service ownership; preserving shared, unknown or foreign state",
+                    );
                 }
             }
             for task in integration_tasks(
                 opt.run_value.as_deref(),
                 &opt.protocols,
-                &plan
-                    .choices
-                    .directory
-                    .join(&plan.manifest.product.main_binary),
+                &plan.installed_image(),
                 &plan.manifest.product.identifier,
                 true,
             ) {
@@ -430,7 +479,7 @@ pub mod remove_service {
                 }
             }
             if !tasks.is_empty() {
-                scratch.privileged = Some(cx.commands.authorize_cleanup(tasks)?);
+                scratch.machine = tasks;
             }
             Ok(())
         }
@@ -484,10 +533,7 @@ pub mod remove_integrations {
             let mut tasks = integration_tasks(
                 opt.run_value.as_deref(),
                 &opt.protocols,
-                &plan
-                    .choices
-                    .directory
-                    .join(&plan.manifest.product.main_binary),
+                &plan.installed_image(),
                 &plan.manifest.product.identifier,
                 false,
             );
@@ -512,6 +558,25 @@ pub mod remove_app_data {
         }
         fn on(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError> {
             if phase == Phase::AfterUninstall && !plan.update && plan.choices.remove_data {
+                let other = if plan.choices.scope == Scope::CurrentUser {
+                    Scope::AllUsers
+                } else {
+                    Scope::CurrentUser
+                };
+                let key = crate::detect::uninstall_key(&plan.manifest.product);
+                let shared = match other {
+                    Scope::CurrentUser => cx.registry.interactive_key(&key)?,
+                    Scope::AllUsers => cx.registry.read_key(other.into(), &key)?,
+                };
+                if shared.is_some() {
+                    warn(
+                        cx,
+                        phase,
+                        self.name(),
+                        "shared application data preserved for other installation",
+                    );
+                    return Ok(());
+                }
                 run_tasks(
                     cx,
                     phase,
@@ -537,13 +602,15 @@ pub mod webview {
     pub enum Error {
         #[snafu(display("Cannot detect WebView2"))]
         Detect { source: io::Error },
+        #[snafu(display("WebView2 is missing. Run setup to repair it before updating."))]
+        RepairRequired,
         #[snafu(display("Cannot install WebView2 from {mode:?}"))]
         Install {
             mode: WebViewMode,
             source: io::Error,
         },
     }
-    /// Fixed runtimes and updates never detect/download/install Evergreen.
+    /// Updates verify Evergreen without downloading it.
     pub struct WebView2;
     impl Hook for WebView2 {
         fn name(&self) -> &'static str {
@@ -552,7 +619,6 @@ pub mod webview {
         fn on(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), PluginError> {
             let mode = &plan.manifest.plugins.webview;
             if phase != Phase::BeforeInstall
-                || plan.update
                 || matches!(mode, WebViewMode::Fixed | WebViewMode::None)
             {
                 return Ok(());
@@ -578,6 +644,9 @@ pub mod webview {
                         },
                     );
                 } else {
+                    if plan.update {
+                        return Err(Error::RepairRequired);
+                    }
                     let path =
                         cx.webview
                             .obtain(mode, cx.events)
@@ -585,7 +654,6 @@ pub mod webview {
                                 mode: mode.clone(),
                                 source,
                             })?;
-                    state(cx, DependencyState::Installing);
                     cx.webview
                         .install(&path, cx.events)
                         .map_err(|source| Error::Install {

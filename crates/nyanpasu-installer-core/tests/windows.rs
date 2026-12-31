@@ -104,6 +104,55 @@ fn registry_values_round_trip_and_removal_in_throwaway_hkcu_key() {
             .unwrap()["Path"],
         expandable
     );
+    use nyanpasu_installer_core::detect::{Change, Mutation};
+    let log = format!(r"{path}\Journal");
+    let intent = Value::Raw {
+        kind: 3,
+        bytes: vec![1, 2, 3],
+    };
+    let next = Value::String("updated".into());
+    let change = || Change {
+        hive: Hive::CurrentUser,
+        path: &path,
+        name: "pAtH",
+        expected: Some(&expandable),
+        new: Some(&next),
+        intent: Some((&log, &intent)),
+    };
+    assert_eq!(registry.compare_write(change()).unwrap(), Mutation::Written);
+    assert_eq!(
+        registry.read_key(Hive::CurrentUser, &log).unwrap().unwrap()["Undo"],
+        intent
+    );
+    registry.remove_tree(Hive::CurrentUser, &log).unwrap();
+    assert_eq!(
+        registry.compare_write(change()).unwrap(),
+        Mutation::Unchanged
+    );
+    assert!(
+        registry
+            .read_key(Hive::CurrentUser, &log)
+            .unwrap()
+            .is_none()
+    );
+    registry
+        .set_value(
+            Hive::CurrentUser,
+            &path,
+            "Path",
+            &Value::String("concurrent".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        registry.compare_write(change()).unwrap(),
+        Mutation::Conflict
+    );
+    assert!(
+        registry
+            .read_key(Hive::CurrentUser, &log)
+            .unwrap()
+            .is_none()
+    );
     registry
         .remove_value(Hive::CurrentUser, &path, "Count")
         .unwrap();
@@ -281,9 +330,15 @@ fn terminated_processes_have_released_their_files_on_return() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    WindowsProcesses::default()
-        .terminate(&[name], Scope::CurrentUser)
+    let mut processes = WindowsProcesses::default();
+    let elsewhere = tempfile::tempdir().unwrap();
+    processes.select_instance(elsewhere.path());
+    processes
+        .terminate(std::slice::from_ref(&name), Scope::CurrentUser)
         .unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    processes.select_instance(temp.path());
+    processes.terminate(&[name], Scope::CurrentUser).unwrap();
     // Exited, so its image is no longer mapped and can go at once.
     assert!(child.try_wait().unwrap().is_some());
     std::fs::remove_file(&copy).unwrap();
@@ -324,4 +379,51 @@ fn preserved_process_survives_same_volume_swap_and_rollback() {
     assert!(child.try_wait().unwrap().is_none());
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+#[test]
+fn product_mutex_serializes_different_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let id = temp.path().to_string_lossy().into_owned();
+    let guard = WindowsRegistry.product_guard(&id).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| assert!(WindowsRegistry.product_guard(&id).is_err()))
+            .join()
+            .unwrap()
+    });
+    drop(guard);
+    assert!(WindowsRegistry.product_guard(&id).is_ok());
+}
+
+#[test]
+fn delayed_cli_cleanup_only_removes_the_committed_backup() {
+    use std::{
+        fs,
+        os::windows::fs::OpenOptionsExt,
+        time::{Duration, Instant},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut adapter = WindowsFs::default();
+    let work = adapter.work_dir(temp.path()).unwrap();
+    let backup = work.join("backup");
+    fs::create_dir(&backup).unwrap();
+    let cli = backup.join("nyanpasu-cli.exe");
+    fs::write(&cli, b"locked test fixture").unwrap();
+    fs::write(work.join("committed"), b"committed").unwrap();
+    fs::write(work.join("journal.json"), b"{}").unwrap();
+    let keep = temp.path().join("keep.txt");
+    fs::write(&keep, b"unrecorded").unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&cli)
+        .unwrap();
+    adapter.defer_uninstall_backup(&work).unwrap();
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while work.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100))
+    }
+    assert!(!work.exists());
+    assert!(keep.exists());
 }

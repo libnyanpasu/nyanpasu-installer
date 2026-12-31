@@ -2,7 +2,7 @@ import { Fluent } from "@nyanpasu-slint";
 import { Page, Existing, Step } from "types.slint";
 
 // Snapshot properties and local, editable UI state.
-export struct HookChoice { id:string, label:string, active:bool }
+export struct HookChoice { id:string, label:string, active:bool, locked:bool }
 export global ViewState {
     in property <Page> page;
     in property <string> version;
@@ -43,6 +43,7 @@ export global ViewState {
     in property <string> install-dir-shown;
     // A quick install waits for the user to confirm the location.
     in-out property <bool> confirming-location;
+    in property <bool> show-storage-hint;
     in property <[HookChoice]> options;
     in property <string> license-name;
     // Maintenance

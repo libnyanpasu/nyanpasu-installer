@@ -242,7 +242,7 @@ pub trait Hook {
 ### 6.3 WebView2
 
 - 检测 `EdgeUpdate\Clients\{F3017226-...}\pv`（HKLM WOW6432Node、HKLM、HKCU），存在则跳过；`/UPDATE` 不安装。
-- 通用程序可用 `none` 禁用依赖。执行引导器前锁定文件并验证微软签名，独立超时 600 秒，支持取消，完成后复检。其余来源包括`embed`（载荷带 bootstrapper，完整安装器默认）、`download`（运行时下载 bootstrapper，updater 产物用，与 Tauri `v1Compatible` 重打 `nsis-updater/` 的做法一致）、`fixed`（载荷带 `WebView2/`，不检测）。
+- 通用程序可用 `none` 禁用依赖。执行引导器前锁定文件并验证微软签名，独立超时 600 秒，支持取消，完成后复检。其余来源包括`embed`（载荷带 bootstrapper，完整安装器默认）、`download`（运行时下载 bootstrapper，updater 产物用，与 Tauri `v1Compatible` 重打 `nsis-updater/` 的做法一致）、`fixed`（打包时校验 `WebView2/msedgewebview2.exe` 的 PE 架构和路径，安装时不检测 Evergreen）。
 - `minimumWebview2Version` 当前未配置，不实现。
 
 ### 6.3.1 Visual C++ v14 运行库（Card H）
@@ -264,7 +264,7 @@ pub trait Hook {
 每项包含 `DependencyKind`、`DependencyState` 和可选 `required` 最低版本。
 种类通过 strum `EnumIter` 枚举；顺序与 BeforeInstall 插件一致。
 父步骤仅在当前计划包含依赖时出现，并位于 StopApps 之前：VC++ 同时检查安装和更新；
-Evergreen 仅检查非更新安装；Fixed 与卸载均不增加 WebView2 子步骤。
+Evergreen 在安装和更新前都会检查。更新时若缺少运行时，提示先用完整安装包修复。Fixed 与卸载均不增加 WebView2 子步骤。
 检测、失败询问、静默继续和重启策略仍由 core 决定。
 `Checking`、`Satisfied`（实际版本）、`Downloading`（原始字节与可选总量）、
 `Verifying`、`Installing`、`Installed`（再次检测）、`Failed`、`Continued`

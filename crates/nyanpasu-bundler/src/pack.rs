@@ -134,11 +134,11 @@ pub struct PackOutput {
 /// Each packaging failure identifies its stage and relevant path/value.
 #[derive(Debug, Snafu)]
 pub enum Error {
-    #[snafu(display("expected download or embed=<exe>, got {value:?}"))]
+    #[snafu(display("expected auto, download, embed or embed=<exe>, got {value:?}"))]
     ValidateVcRedist { value: String },
     #[snafu(display("cannot derive VC++ requirement: {source}"))]
     DeriveVcRuntime { source: crate::vc_runtime::Error },
-    #[snafu(display("expected embed, download, fixed or fixed=<dir>, got {value:?}"))]
+    #[snafu(display("expected none, embed, download, fixed or fixed=<dir>, got {value:?}"))]
     ValidateWebView2 { value: String },
     #[snafu(display("cannot load packaging configuration: {source}"))]
     LoadConfig { source: config::Error },
@@ -426,7 +426,11 @@ pub fn pack(args: &PackArgs) -> Result<PackOutput, Error> {
             VcRedistSource::Embed(file) => Some(file.clone()),
         };
         Some(if let Some(source) = source {
-            let destination = format!("__aux/vc_redist.{}.exe", requirement.architecture.label());
+            collect::inspect(&source).context(CollectInputsSnafu)?;
+            let destination = format!(
+                ".nyanpasu-aux/vc_redist.{}.exe",
+                requirement.architecture.label()
+            );
             copy(&source, &content.join(&destination))?;
             entries.push(digest(
                 &content.join(&destination),

@@ -4,7 +4,7 @@ use crate::{
     detect::{Hive, Key, Registry},
     plugins::{Commands, Folders, RunAs},
     system_state::{
-        self, BatchOutcome, BatchResult, Dispatch, ProxyState, State, Task, TaskContext,
+        self, BatchOutcome, BatchResult, Dispatch, Ownership, ProxyState, State, Task, TaskContext,
     },
     transaction::Fs,
 };
@@ -26,8 +26,28 @@ use windows::{
     core::PCWSTR,
 };
 
+fn parse_storage(bytes: &[u8]) -> io::Result<Vec<String>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Storage {
+        version: u32,
+        config: Option<String>,
+        data: Option<String>,
+    }
+    let storage: Storage = serde_yaml_ng::from_slice(bytes).map_err(io::Error::other)?;
+    if storage.version != 1 {
+        return Err(io::Error::other("unknown storage version"));
+    }
+    Ok(storage.config.into_iter().chain(storage.data).collect())
+}
 pub struct WindowsState;
 impl Registry for WindowsState {
+    fn compare_write(
+        &mut self,
+        c: crate::detect::Change<'_>,
+    ) -> io::Result<crate::detect::Mutation> {
+        WindowsRegistry.compare_write(c)
+    }
     fn notify_environment(&mut self) {
         WindowsRegistry.notify_environment()
     }
@@ -74,9 +94,9 @@ fn open_service(name: &str, access: u32) -> io::Result<Option<ServiceHandle>> {
         }
     }
 }
-pub(super) fn owns_service(name: &str, executable: &Path) -> io::Result<bool> {
+fn service_command(name: &str) -> io::Result<Option<String>> {
     let Some(svc) = open_service(name, SERVICE_QUERY_CONFIG)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut needed = 0;
     let mut buffer = vec![0usize; 1024];
@@ -93,7 +113,7 @@ pub(super) fn owns_service(name: &str, executable: &Path) -> io::Result<bool> {
             .lpBinaryPathName
             .to_string()
             .map_err(io::Error::other)?;
-        Ok(crate::integration::run_owned(&command, executable))
+        Ok(Some(command))
     }
 }
 fn scm_remove(name: &str) -> io::Result<()> {
@@ -139,6 +159,52 @@ impl State for WindowsState {
     fn exists(&mut self, path: &Path) -> io::Result<bool> {
         path.try_exists()
     }
+    fn service_ownership(&mut self, task: &Task) -> io::Result<Ownership> {
+        let Task::RemoveService {
+            owner,
+            name,
+            executable,
+            data_dir,
+        } = task
+        else {
+            return Ok(Ownership::Unknown);
+        };
+        if owner.sid.is_empty() || commands::shell_user_sid().ok().as_ref() != Some(&owner.sid) {
+            return Ok(Ownership::Unknown);
+        }
+        let user = super::registry::user_key(&owner.sid, &owner.arp)?;
+        let machine = self.read_key(Hive::LocalMachine, &owner.arp)?;
+        let (current, other) = if owner.scope == crate::Scope::AllUsers {
+            (machine, user)
+        } else {
+            (user, machine)
+        };
+        let location = |k: &Key| {
+            crate::detect::string(k, "InstallLocation").map(|s| PathBuf::from(s.trim_matches('"')))
+        };
+        if other.as_ref().and_then(location).is_some_and(|d| {
+            d.join("uninstall.exe").is_file() || d.join(crate::transaction::RECORD_NAME).is_file()
+        }) {
+            return Ok(Ownership::Shared);
+        }
+        if current
+            .as_ref()
+            .and_then(location)
+            .is_none_or(|p| !crate::integration::same_target(&p, &owner.directory))
+        {
+            return Ok(Ownership::Unknown);
+        }
+        let acl = data_dir.join("config/acl.list");
+        WindowsFs::reject_reparse(&acl)?;
+        if !acl.try_exists()? {
+            return Ok(Ownership::Unknown);
+        }
+        let acl = std::fs::read_to_string(acl)?;
+        Ok(match service_command(name)? {
+            Some(command) => system_state::service_owner(&command, executable, owner, &acl),
+            None => system_state::acl_owner(&acl, &owner.sid),
+        })
+    }
     fn service_exists(&mut self, name: &str) -> io::Result<bool> {
         Ok(open_service(name, SERVICE_QUERY_STATUS)?.is_some())
     }
@@ -150,10 +216,14 @@ impl State for WindowsState {
     ) -> io::Result<String> {
         WindowsFs::reject_reparse(executable)?;
         WindowsFs::reject_reparse(data_dir)?;
-        if self.service_exists(name)? && !owns_service(name, executable)? {
+        let command = service_command(name)?;
+        if command
+            .as_ref()
+            .is_some_and(|c| !crate::integration::run_owned(c, executable))
+        {
             return Ok("preserved foreign service".into());
         }
-        let command = if executable.try_exists()? {
+        let command = if command.is_some() && executable.try_exists()? {
             // Always reconcile SCM afterwards: even a successful command can leave
             // a service marked for deletion until the last process handle closes.
             match WindowsCommands.run(executable, &["uninstall"], RunAs::Current) {
@@ -254,25 +324,21 @@ impl State for WindowsState {
         }
         Ok(())
     }
+    fn data_root(&mut self, template: &str) -> io::Result<PathBuf> {
+        KnownFolders.resolve(template)
+    }
     fn storage_locations(&mut self, template: &str) -> io::Result<Vec<String>> {
         let path = KnownFolders
             .resolve(template)?
-            .join("storage-location.yaml");
+            .join("config/storage-location.yaml");
         WindowsFs::reject_reparse(&path)?;
         if !path.try_exists()? {
             return Ok(vec![]);
         }
-        use std::io::Read;
-        let mut text = String::new();
-        std::fs::File::open(path)?
-            .take(65536)
-            .read_to_string(&mut text)?;
-        // Log only the application's two top-level fields. Never resolve a YAML path.
-        Ok(text
-            .lines()
-            .filter(|l| l.starts_with("data:") || l.starts_with("config:"))
-            .map(|l| l.escape_debug().to_string())
-            .collect())
+        if path.metadata()?.len() > 65536 {
+            return Err(io::Error::other("oversized storage pointer"));
+        }
+        parse_storage(&std::fs::read(&path)?)
     }
     fn remove_data(&mut self, template: &str) -> io::Result<()> {
         WindowsFs::default().remove_tree(&KnownFolders.resolve(template)?)
@@ -530,6 +596,7 @@ impl crate::plugins::AuthorizedCleanup for CleanupPermit {
     fn commit(
         self: Box<Self>,
         cx: &mut crate::engine::Context<'_>,
+        completed: &mut Vec<Task>,
     ) -> Result<(), crate::engine::PluginError> {
         std::fs::File::create_new(self.result.with_extension("commit"))?;
         let code = self
@@ -537,18 +604,50 @@ impl crate::plugins::AuthorizedCleanup for CleanupPermit {
             .join()
             .map_err(|_| io::Error::other("cleanup broker failed"))??;
         let batch: BatchResult = serde_json::from_slice(&std::fs::read(&self.result)?)?;
-        if code != 0
-            || batch.exit_code != 0
-            || !batch.outcomes.iter().map(|o| &o.task).eq(self.tasks.iter())
-        {
+        let valid = batch.outcomes.iter().map(|o| &o.task).eq(self.tasks.iter());
+        let mut failed = code != 0 || batch.exit_code != 0 || !valid;
+        for outcome in batch.outcomes {
+            if valid && outcome.result.is_ok() {
+                completed.push(outcome.task.clone());
+            }
+            match outcome.result {
+                Ok(result) if !result.starts_with("preserved:") => {
+                    cx.events.emit(crate::Event::SystemTask {
+                        task: outcome.task.label(),
+                        outcome: result,
+                    })
+                }
+                result => {
+                    failed |= result.is_err();
+                    cx.events.emit(crate::Event::Warning {
+                        phase: crate::engine::Phase::AfterUninstall,
+                        plugin: "PrivilegedTeardown",
+                        technical: format!(
+                            "{}: {}",
+                            outcome.task.label(),
+                            result.unwrap_or_else(|e| e)
+                        ),
+                    });
+                }
+            }
+        }
+        if failed {
             return Err(io::Error::other("cleanup incomplete; retry uninstall").into());
         }
-        for outcome in batch.outcomes {
-            cx.events.emit(crate::Event::SystemTask {
-                task: outcome.task.label(),
-                outcome: outcome.result.map_err(io::Error::other)?,
-            });
-        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn storage_pointer_is_typed_and_versioned() {
+        let bytes = b"version: 1\nconfig: 'D:/config'\ndata: 'D:/data'\n";
+        assert_eq!(
+            super::parse_storage(bytes).unwrap(),
+            ["D:/config", "D:/data"]
+        );
+        assert!(super::parse_storage(b"version: 2").is_err());
+        assert!(super::parse_storage(b"version: 1\ndata: [broken").is_err());
     }
 }

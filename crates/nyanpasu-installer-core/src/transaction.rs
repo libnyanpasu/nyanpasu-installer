@@ -68,12 +68,19 @@ pub trait Fs: Send {
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove_file(&mut self, path: &Path) -> io::Result<()>;
     fn remove_empty_dir(&mut self, path: &Path) -> io::Result<()>;
+    fn defer_uninstall_backup(&mut self, _work: &Path) -> io::Result<()> {
+        Ok(())
+    }
     fn remove_tree(&mut self, path: &Path) -> io::Result<()>;
 }
 
 /// Streaming payload access in installed-file order. The adapter verifies/skips
 /// auxiliary entries and forwards installed entries to the supplied staging writer.
 pub trait Payload: Send {
+    /// Signed bare head, independent of the install file stream.
+    fn repair_stub(&mut self) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
     fn extract(&mut self, index: usize, output: &mut dyn Write) -> io::Result<()>;
     /// Verify remaining auxiliaries and stream termination/checksum before replacing files.
     fn finish(&mut self) -> io::Result<()>;
@@ -162,8 +169,20 @@ pub(crate) fn validate_set<'a>(paths: impl IntoIterator<Item = &'a str>) -> Resu
 /// of truth for completed moves, making replay safe after another interrupted recovery.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct DiskJournal {
+    #[serde(default)]
+    transaction_id: String,
     original: Vec<String>,
     incoming: Vec<String>,
+}
+
+pub(crate) fn matches_transaction(fs: &mut dyn Fs, work: &Path, id: &str) -> io::Result<bool> {
+    let Some(bytes) = fs.read_file(&work.join("journal.json"))? else {
+        return Ok(false);
+    };
+    Ok(serde_json::from_slice::<DiskJournal>(&bytes)
+        .map_err(io::Error::other)?
+        .transaction_id
+        == id)
 }
 
 // Never erase the commit decision before deleting backups: recursive deletion can
@@ -509,6 +528,12 @@ impl Transaction {
             }
         }
         let journal = DiskJournal {
+            transaction_id: self
+                .work
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
             original,
             incoming: files
                 .iter()

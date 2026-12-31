@@ -179,6 +179,7 @@ impl Fixture {
             fixture.path("WebView2/test-runtime.txt"),
             b"Fixed runtime placeholder; never executed",
         );
+        fs::copy(fake_app, fixture.path("WebView2/msedgewebview2.exe")).unwrap();
         write(fixture.path("test.ico"), icon());
         fs::create_dir_all(fixture.path("temp")).unwrap();
         fixture
@@ -259,6 +260,7 @@ impl Fixture {
             nyanpasu_installer_format::InstallRecord::from_manifest(
                 payload.manifest(),
                 Scope::CurrentUser,
+                &self.install,
             )
             .unwrap()
         };

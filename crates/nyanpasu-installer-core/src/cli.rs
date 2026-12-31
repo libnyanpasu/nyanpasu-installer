@@ -76,6 +76,13 @@ fn option_starts(raw: &str) -> Vec<usize> {
 impl Args {
     /// Parse the command line *after* the executable name, retaining unknown options.
     pub fn parse(raw: &str) -> Result<Self, Error> {
+        Self::parse_with(raw, crate::options::specs())
+    }
+    pub fn parse_with(
+        raw: &str,
+        specs: impl Iterator<Item = &'static crate::options::HookOptionSpec>,
+    ) -> Result<Self, Error> {
+        let specs = specs.collect::<Vec<_>>();
         let mut args = Self::default();
         let starts = option_starts(raw);
         let prefix = raw[..starts.first().copied().unwrap_or(raw.len())].trim();
@@ -96,8 +103,9 @@ impl Args {
                 continue;
             }
             let key_upper = key.to_ascii_uppercase();
-            if let Some(spec) =
-                crate::options::specs().find(|s| s.enable == key_upper || s.disable == key_upper)
+            if let Some(spec) = specs
+                .iter()
+                .find(|s| s.enable == key_upper || s.disable == key_upper)
             {
                 let on = key_upper == spec.enable;
                 args.options

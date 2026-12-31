@@ -48,7 +48,9 @@ pub enum Error {
     ValidatePaths { source: manifest::Error },
     #[snafu(display("payload destination is reserved by the engine: {path}"))]
     ReservedPath { path: String },
-    #[snafu(display("fixed WebView2 runtime must be a nonempty directory: {path:?}"))]
+    #[snafu(display(
+        "fixed WebView2 runtime requires a matching msedgewebview2.exe in the runtime root: {path:?}"
+    ))]
     ValidateRuntime { path: PathBuf },
 }
 
@@ -91,7 +93,7 @@ fn portable(path: &Path) -> Result<String, Error> {
         })
 }
 
-fn inspect(path: &Path) -> Result<fs::Metadata, Error> {
+pub(crate) fn inspect(path: &Path) -> Result<fs::Metadata, Error> {
     let metadata = fs::symlink_metadata(path).context(InspectSnafu { path })?;
     if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
         return Err(Error::CheckType {
@@ -232,7 +234,10 @@ pub fn collect(
             EntryKind::InstalledFile,
             &mut files,
         )?;
-        if before == files.len() {
+        if before == files.len()
+            || !nyanpasu_installer_format::fixed_runtime(fixed, target.split('-').next().unwrap())
+                .context(InspectSnafu { path: fixed })?
+        {
             return Err(Error::ValidateRuntime {
                 path: fixed.to_owned(),
             });

@@ -1,6 +1,7 @@
 //! Immutable execution plans, lifecycle dispatch, and transactional orchestration.
 
 use std::{io, path::PathBuf};
+pub mod repair;
 
 use snafu::Snafu;
 use strum::EnumIter;
@@ -31,7 +32,7 @@ pub enum Phase {
 }
 
 impl Phase {
-    /// After commit, plugin failures can only warn.
+    /// AfterUninstall failures leave cleanup pending. Other post-commit failures warn.
     pub fn abortable(self) -> bool {
         matches!(
             self,
@@ -66,8 +67,7 @@ pub trait Hook: Send + Sync {
         &self,
         _old: &ExistingInstall,
         _manifest: &Manifest,
-        _registry: &mut dyn Registry,
-        _shell: &mut dyn Shell,
+        _probe: &mut Probe<'_>,
         _options: &mut crate::options::Options,
     ) -> io::Result<()> {
         Ok(())
@@ -89,11 +89,11 @@ pub trait Hook: Send + Sync {
 
 #[derive(Default)]
 pub struct UninstallScratch {
-    pub user: Vec<crate::system_state::Task>,
-    pub privileged: Option<Box<dyn crate::plugins::AuthorizedCleanup>>,
+    pub(crate) user: Vec<crate::system_state::Task>,
+    pub(crate) machine: Vec<crate::system_state::Task>,
 }
 /// Effect ports borrowed for one worker invocation; no global service locators.
-pub struct Context<'a> {
+pub struct EffectPorts<'a> {
     pub fs: &'a mut dyn Fs,
     pub registry: &'a mut dyn Registry,
     pub shell: &'a mut dyn Shell,
@@ -106,6 +106,48 @@ pub struct Context<'a> {
     pub prompter: &'a mut dyn Prompter,
 }
 
+pub struct Context<'a> {
+    pub(crate) fs: &'a mut dyn Fs,
+    pub(crate) registry: &'a mut dyn Registry,
+    pub(crate) shell: &'a mut dyn Shell,
+    pub(crate) processes: &'a mut dyn Processes,
+    pub(crate) commands: &'a mut dyn Commands,
+    pub(crate) folders: &'a mut dyn Folders,
+    pub(crate) webview: &'a mut dyn WebView,
+    pub(crate) vc_runtime: &'a mut dyn crate::vc_runtime::Runtime,
+    pub events: &'a mut dyn Events,
+    pub(crate) prompter: &'a mut dyn Prompter,
+}
+
+impl<'a> From<EffectPorts<'a>> for Context<'a> {
+    fn from(p: EffectPorts<'a>) -> Self {
+        Self {
+            fs: p.fs,
+            registry: p.registry,
+            shell: p.shell,
+            processes: p.processes,
+            commands: p.commands,
+            folders: p.folders,
+            webview: p.webview,
+            vc_runtime: p.vc_runtime,
+            events: p.events,
+            prompter: p.prompter,
+        }
+    }
+}
+pub struct Probe<'a> {
+    pub(crate) registry: &'a mut dyn Registry,
+    pub(crate) shell: &'a mut dyn Shell,
+}
+impl Probe<'_> {
+    pub fn read_key(
+        &mut self,
+        hive: crate::detect::Hive,
+        path: &str,
+    ) -> io::Result<Option<crate::detect::Key>> {
+        self.registry.read_key(hive, path)
+    }
+}
 /// Execution operation; maintenance-uninstall is a full uninstall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -162,38 +204,37 @@ impl Plan {
         }
     }
 
+    pub fn installed_image(&self) -> PathBuf {
+        self.choices.directory.join(
+            self.existing
+                .as_ref()
+                .map_or(&self.manifest.product.main_binary, |e| &e.main_binary),
+        )
+    }
     /// Complete uninstall identity persisted by the engine.
     pub fn record(&self) -> InstallRecord {
         let p = &self.manifest.product;
-        InstallRecord {
-            format_version: nyanpasu_installer_format::record::RECORD_VERSION,
+        let mut record = nyanpasu_installer_format::record::RecordIdentity {
             product_name: p.name.clone(),
             product_version: p.version.to_string(),
             identifier: p.identifier.clone(),
             manufacturer: p.manufacturer.clone(),
             main_binary_name: p.main_binary.clone(),
             scope: self.choices.scope,
-            instance: format!(
-                "{}:{}:{}",
-                p.identifier,
-                self.choices.scope,
-                self.choices.directory.display()
-            ),
-            hashes: self
-                .manifest
+            fixed_webview: self.manifest.plugins.webview == crate::model::WebViewMode::Fixed,
+            installer: self.manifest.plugins.installer_options(),
+        }
+        .inventory(
+            &self.choices.directory,
+            self.manifest
                 .files
                 .iter()
-                .map(|f| (f.path.clone(), f.sha256))
-                .collect(),
-            fixed_webview: Some(self.manifest.plugins.webview == crate::model::WebViewMode::Fixed),
-            receipts: Default::default(),
-            extensions: match self.existing.as_ref().map(|e| &e.kind) {
-                Some(InstallKind::Recorded(record)) => record.extensions.clone(),
-                _ => vec![],
-            },
-            installer: self.manifest.plugins.installer_options(),
-            installed_paths: self.manifest.files.iter().map(|f| f.path.clone()).collect(),
+                .map(|f| (f.path.clone(), f.sha256)),
+        );
+        if let Some(InstallKind::Recorded(old)) = self.existing.as_ref().map(|e| &e.kind) {
+            record.extensions.clone_from(&old.extensions)
         }
+        record
     }
 
     /// Previous inventory. NSIS takeover uses the bundle's known files plus the old
@@ -336,15 +377,26 @@ pub enum Error {
     },
 }
 
-/// Synchronous engine, driven on a worker by the B2 session.
+/// The same ordered hook registry drives CLI switches, wizard defaults and execution.
 pub struct Engine {
     plugins: Vec<Box<dyn Hook>>,
 }
 
 impl Engine {
-    /// Registration order is execution order, including warning-only phases.
+    /// Registration order is execution order, including resumable uninstall cleanup.
     pub fn new(plugins: Vec<Box<dyn Hook>>) -> Self {
-        Self { plugins }
+        Self {
+            plugins: integration::hooks().into_iter().chain(plugins).collect(),
+        }
+    }
+    pub(crate) fn hooks(&self) -> &[Box<dyn Hook>] {
+        &self.plugins
+    }
+    pub fn specs(&self) -> impl Iterator<Item = &'static crate::options::HookOptionSpec> + '_ {
+        self.plugins.iter().flat_map(|h| h.options())
+    }
+    pub fn parse(&self, raw: &str) -> Result<Args, crate::cli::Error> {
+        Args::parse_with(raw, self.specs())
     }
 
     fn phase(&self, phase: Phase, plan: &Plan, cx: &mut Context<'_>) -> Result<(), Error> {
@@ -391,17 +443,69 @@ impl Engine {
         payload: &mut dyn Payload,
     ) -> Result<(), Error> {
         plan.validate(cx.fs)?;
-        integration::recover_pending(
-            &plan.manifest.product,
+        let product = &plan.manifest.product;
+        let _guard = cx
+            .registry
+            .product_guard(&product.identifier)
+            .map_err(|source| Error::Location { source })?;
+        integration::recover_selected(
+            product,
             plan.choices.scope,
+            &plan.choices.directory,
             cx.registry,
             cx.shell,
             cx.fs,
             cx.events,
         )
         .map_err(|source| Error::Location { source })?;
-        transaction::recover_stale(cx.fs, &plan.choices.directory, cx.events)
-            .map_err(|source| Error::Files { source })?;
+        let check = (|| -> io::Result<()> {
+            if plan.mode == Mode::Install {
+                crate::detect::reject_msi(cx.registry, product)?;
+                if repair::Cleanup::load(plan, cx)?.is_some() {
+                    return Err(io::Error::other(
+                        "uninstall interrupted; resume from Apps and Features before setup",
+                    ));
+                }
+            }
+            let path = crate::detect::uninstall_key(product);
+            if plan.existing.is_none() {
+                for scope in <crate::Scope as strum::IntoEnumIterator>::iter() {
+                    if cx.registry.read_key(scope.into(), &path)?.is_some() {
+                        return Err(io::Error::other(
+                            "installation appeared during setup, restart setup",
+                        ));
+                    }
+                }
+            } else if let Some(key) = cx.registry.read_key(plan.choices.scope.into(), &path)?
+                && let Some(dir) = crate::detect::string(&key, "InstallLocation")
+                && !cx.fs.same_directory(
+                    std::path::Path::new(dir.trim_matches('"')),
+                    &plan.choices.directory,
+                )?
+            {
+                return Err(io::Error::other("installation moved during setup"));
+            }
+            if let Some(InstallKind::Recorded(snapshot)) = plan.existing.as_ref().map(|e| &e.kind)
+                && repair::Cleanup::load(plan, cx)?.is_none()
+                && let Some(bytes) = cx
+                    .fs
+                    .read_file(&plan.choices.directory.join(transaction::RECORD_NAME))?
+            {
+                let current = InstallRecord::from_json(&bytes).map_err(io::Error::other)?;
+                if current.instance != snapshot.instance
+                    || current.product_version != snapshot.product_version
+                    || current.main_binary_name != snapshot.main_binary_name
+                    || current.installed_paths != snapshot.installed_paths
+                    || current.extensions != snapshot.extensions
+                {
+                    return Err(io::Error::other(
+                        "installation inventory changed, restart setup",
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        check.map_err(|source| Error::Location { source })?;
         if plan.mode == Mode::Uninstall {
             return self.uninstall(plan, cx, payload);
         }
@@ -447,7 +551,7 @@ impl Engine {
         let mut journal = HookJournal::new(plan, tx.work());
         let result = (|| {
             self.phase(Phase::AfterFiles, plan, cx)?;
-            for hook in integration::hooks().iter().chain(&self.plugins) {
+            for hook in &self.plugins {
                 hook.apply(plan, cx, &mut journal)
                     .map_err(|source| Error::Integration { source })?;
             }
@@ -492,71 +596,121 @@ impl Engine {
                     })?;
             }
         }
+        let location = |source| Error::Location { source };
+        let plugin = |source| Error::Plugin {
+            phase: Phase::AfterUninstall,
+            plugin: "Cleanup",
+            source,
+        };
+        let previous = repair::Cleanup::load(plan, cx).map_err(location)?;
+        let retry = previous.is_some();
+        let mut cleanup =
+            repair::Cleanup::prepare(plan, cx, scratch, previous).map_err(location)?;
+        let permit = if cleanup.machine.is_empty() {
+            None
+        } else {
+            Some(
+                cx.commands
+                    .authorize_cleanup(cleanup.machine.clone())
+                    .map_err(location)?,
+            )
+        };
         progress(cx.events, StepKind::RemoveFiles);
-        // Leave the ARP entry, signed stub and inventory usable until privileged cleanup
-        // succeeds. Retrying the same uninstaller is safe after a crash or SCM timeout.
-        let mut files = plan.previous_files();
-        let repair = !plan.update
-            && matches!(
-                plan.existing.as_ref().map(|e| &e.kind),
-                Some(InstallKind::Recorded(_))
-            );
-        if repair {
-            files.retain(|n| !n.eq_ignore_ascii_case("uninstall.exe"));
-        }
-        let tx = Transaction::apply_inner_plan(
-            cx.fs,
-            payload,
-            cx.events,
-            transaction::ChangeSet {
-                root: &plan.choices.directory,
-                files: &[],
-                old_files: &files,
-                new_record: None,
-            },
-            repair,
-        )
-        .map_err(|source| Error::Files { source })?;
-        let mut journal = HookJournal::new(plan, tx.work());
-        if let Err(source) = journal.unregister(cx, plan).and_then(|()| {
-            if repair {
-                Ok(())
-            } else {
-                journal.remove_arp(cx.registry, plan)
+        if !retry {
+            let mut files = plan.previous_files();
+            let mut repair = repair::RepairFiles::default();
+            if !plan.update {
+                files.retain(|n| {
+                    !cleanup
+                        .final_files
+                        .iter()
+                        .any(|last| n.eq_ignore_ascii_case(last))
+                });
+                repair = repair::RepairFiles::build(plan, cx, payload).map_err(location)?;
             }
-        }) {
-            return Err(recover(Error::Integration { source }, tx, journal, cx));
+            let specs = repair.specs();
+            let tx = Transaction::apply_inner_plan(
+                cx.fs,
+                &mut repair,
+                cx.events,
+                transaction::ChangeSet {
+                    root: &plan.choices.directory,
+                    files: &specs,
+                    old_files: &files,
+                    new_record: None,
+                },
+                !plan.update,
+            )
+            .map_err(|source| Error::Files { source })?;
+            let mut journal = HookJournal::new(plan, tx.work());
+            let result = (|| {
+                journal
+                    .unregister(cx, plan)
+                    .map_err(|source| Error::Integration { source })?;
+                if plan.update {
+                    journal
+                        .remove_arp(cx.registry, plan)
+                        .map_err(|source| Error::Integration { source })?;
+                } else {
+                    cleanup.publish(plan, cx, &mut journal).map_err(location)?;
+                }
+                if cx.events.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                tx.mark_committed(cx.fs)
+                    .map_err(|source| Error::Files { source })
+            })();
+            if let Err(error) = result {
+                return Err(recover(error, tx, journal, cx));
+            }
+            commit(
+                tx,
+                if plan.update {
+                    Phase::AfterInstall
+                } else {
+                    Phase::AfterUninstall
+                },
+                journal,
+                cx,
+            );
         }
-        if cx.events.cancelled() {
-            return Err(recover(Error::Cancelled, tx, journal, cx));
+        if let Some(authorized) = permit {
+            let mut completed = vec![];
+            let result = authorized.commit(cx, &mut completed);
+            cleanup.machine.retain(|task| !completed.contains(task));
+            cleanup.save(plan, cx).map_err(location)?;
+            result.map_err(plugin)?;
+            if !cleanup.machine.is_empty() {
+                return Err(location(io::Error::other("incomplete cleanup response")));
+            }
         }
-        if let Err(source) = tx.mark_committed(cx.fs) {
-            return Err(recover(Error::Files { source }, tx, journal, cx));
-        }
-        commit(tx, Phase::AfterUninstall, journal, cx);
-        if let Some(authorized) = scratch.privileged {
-            authorized.commit(cx).map_err(|source| Error::Plugin {
-                phase: Phase::AfterUninstall,
-                plugin: "PrivilegedTeardown",
-                source,
-            })?;
-        }
-        if !scratch.user.is_empty() {
-            crate::plugins::run_tasks(
+        while let Some(task) = cleanup.user.first() {
+            if !crate::plugins::run_tasks(
                 cx,
                 Phase::AfterUninstall,
                 "RemoveIntegrations",
-                &scratch.user,
+                std::slice::from_ref(task),
                 crate::system_state::TaskContext::User,
             )
-            .map_err(|source| Error::Plugin {
-                phase: Phase::AfterUninstall,
-                plugin: "RemoveIntegrations",
-                source,
-            })?;
+            .map_err(plugin)?
+            {
+                return Err(location(io::Error::other("user cleanup declined")));
+            }
+            cleanup.user.remove(0);
+            cleanup.save(plan, cx).map_err(location)?;
         }
-        self.phase(Phase::AfterUninstall, plan, cx)?;
-        if repair {
+        if !cleanup.after_done {
+            let mut resume = plan.clone();
+            resume.choices.remove_data = cleanup.remove_data;
+            self.phase(Phase::AfterUninstall, &resume, cx)?;
+            if !plan.update {
+                cleanup.after_done = true;
+                cleanup.save(plan, cx).map_err(location)?;
+            }
+        }
+        if !plan.update {
+            // The separate, signed recovery entry and its inventory remain runnable
+            // even if both original files are already in the last transaction's backup.
             let tx = Transaction::apply(
                 cx.fs,
                 payload,
@@ -564,19 +718,31 @@ impl Engine {
                 transaction::ChangeSet {
                     root: &plan.choices.directory,
                     files: &[],
-                    old_files: &["uninstall.exe".into()],
+                    old_files: &cleanup.final_files,
                     new_record: None,
                 },
             )
             .map_err(|source| Error::Files { source })?;
-            let mut journal = HookJournal::new(plan, tx.work());
-            if let Err(source) = journal.remove_arp(cx.registry, plan) {
-                return Err(recover(Error::Integration { source }, tx, journal, cx));
-            }
+            let journal = HookJournal::new(plan, tx.work());
             if let Err(source) = tx.mark_committed(cx.fs) {
                 return Err(recover(Error::Files { source }, tx, journal, cx));
             }
             commit(tx, Phase::AfterUninstall, journal, cx);
+            cx.registry
+                .write_key(
+                    plan.choices.scope.into(),
+                    &crate::detect::uninstall_key(&plan.manifest.product),
+                    None,
+                )
+                .map_err(location)?;
+            for path in [repair::STUB, repair::RECORD] {
+                cx.fs
+                    .remove_file(&plan.choices.directory.join(path))
+                    .map_err(location)?;
+            }
+            cx.fs
+                .remove_empty_dir(&plan.choices.directory.join(repair::DIR))
+                .map_err(location)?;
         }
         cx.fs.unlock_install();
         let _ = cx.fs.remove_empty_dir(&plan.choices.directory);
@@ -649,7 +815,18 @@ fn commit(tx: Transaction, phase: Phase, journal: HookJournal, cx: &mut Context<
         });
         return;
     }
+    let work = tx.work().to_owned();
     for failure in tx.commit(cx.fs) {
+        if phase == Phase::AfterUninstall
+            && failure.path == work
+            && let Err(e) = cx.fs.defer_uninstall_backup(&work)
+        {
+            cx.events.emit(Event::Warning {
+                phase,
+                plugin: "DeferredCleanup",
+                technical: e.to_string(),
+            });
+        }
         cx.events.emit(Event::Warning {
             phase,
             plugin: "TransactionCleanup",

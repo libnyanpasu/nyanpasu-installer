@@ -248,7 +248,10 @@ impl Wizard {
                         w.choose_maintenance(w.choices.maintenance).is_ok()
                     }
                     Action::ShowLicense => w.show_license().is_ok(),
-                    Action::SetOption => w.set_option(crate::options::DESKTOP, true).is_ok(),
+                    Action::SetOption => {
+                        self.screen == Screen::Options
+                            && self.choices.options.values().any(|state| !state.disabled)
+                    }
                     Action::SetRemoveData => w.set_remove_data(w.choices.remove_data).is_ok(),
                     Action::SetLaunchAfter => w.set_launch_after(w.choices.launch_after).is_ok(),
                     Action::SetLanguage => w.set_language(w.choices.language.clone()).is_ok(),
@@ -270,19 +273,27 @@ impl Wizard {
     }
     pub fn probe_options(
         &mut self,
+        engine: &crate::engine::Engine,
         registry: &mut dyn crate::detect::Registry,
         shell: &mut dyn crate::integration::Shell,
     ) -> std::io::Result<()> {
+        if self.args.elevated.is_none() {
+            self.choices.options = crate::options::defaults_with(
+                &self.args,
+                self.existing.is_some(),
+                Some(&self.manifest.plugins),
+                engine.specs(),
+            );
+        }
         if self.args.elevated.is_none()
             && self.workflow == Workflow::Setup
             && let Some(old) = &self.existing
         {
-            for hook in crate::integration::hooks() {
+            for hook in engine.hooks() {
                 hook.probe_defaults(
                     old,
                     &self.manifest,
-                    registry,
-                    shell,
+                    &mut crate::engine::Probe { registry, shell },
                     &mut self.choices.options,
                 )?;
             }
@@ -477,15 +488,12 @@ impl Wizard {
     pub fn set_option(&mut self, id: &str, enabled: bool) -> Result<(), Error> {
         self.ensure(
             Action::SetOption,
-            self.screen == Screen::Options && self.choices.options.contains_key(id),
+            self.screen == Screen::Options
+                && self.choices.options.get(id).is_some_and(|s| !s.disabled),
         )?;
-        self.choices.options.insert(
-            id.into(),
-            crate::options::OptionState {
-                checked: enabled,
-                preserve: false,
-            },
-        );
+        let state = self.choices.options.get_mut(id).unwrap();
+        state.checked = enabled;
+        state.preserve = false;
         Ok(())
     }
     /// Uninstall data deletion is always opt-in.

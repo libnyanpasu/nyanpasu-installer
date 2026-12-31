@@ -107,21 +107,25 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
             w.set_install_dir_shown(directory.replace('\\', "\\\u{200b}").into());
             w.set_license_name(s.license_name.as_str().into());
             use nyanpasu_installer_core::options;
-            let rows = options::specs()
-                .filter_map(|spec| {
-                    let state = s.choices.options.get(spec.id)?;
-                    let label = match spec.id {
+            w.set_show_storage_hint(s.show_storage_hint);
+            let mut specs = s.choices.options.iter().collect::<Vec<_>>();
+            specs.sort_by_key(|(_, state)| state.order);
+            let rows = specs
+                .into_iter()
+                .map(|(id, state)| {
+                    let label = match id.as_str() {
                         options::PATH => text.get_opt_path(),
                         options::DESKTOP => text.get_opt_desktop(),
                         options::START => text.get_opt_start(),
                         options::AUTO => text.get_opt_auto(),
-                        _ => return None,
+                        _ => id.as_str().into(),
                     };
-                    Some(ui::HookChoice {
-                        id: spec.id.into(),
+                    ui::HookChoice {
+                        id: id.as_str().into(),
+                        locked: state.disabled,
                         label,
                         active: state.checked,
-                    })
+                    }
                 })
                 .collect::<Vec<_>>();
             w.set_options(ModelRc::new(VecModel::from(rows)));

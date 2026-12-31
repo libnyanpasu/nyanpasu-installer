@@ -19,21 +19,39 @@ use windows::{
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Default)]
 pub struct WindowsProcesses {
+    directory: std::path::PathBuf,
     keep: Vec<String>,
 }
 impl WindowsProcesses {
+    fn instance_image(&self, path: &Path) -> bool {
+        path.parent().is_some_and(|p| {
+            !self.directory.as_os_str().is_empty()
+                && crate::integration::same_target(p, &self.directory)
+        })
+    }
+    fn owned_pid(&self, pid: u32) -> io::Result<bool> {
+        let handle = Handle(
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+                .map_err(io::Error::other)?,
+        );
+        Ok(self.instance_image(&image(&handle)?))
+    }
     fn protected(&self, pid: u32) -> bool {
         if self.keep.is_empty() {
             return false;
         }
-        let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
-        else {
-            return true;
-        };
-        image(&Handle(handle))
+        let name = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
             .ok()
+            .and_then(|h| image(&Handle(h)).ok())
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .is_none_or(|n| self.keep.iter().any(|k| k.eq_ignore_ascii_case(&n)))
+            .or_else(|| {
+                processes()
+                    .ok()?
+                    .into_iter()
+                    .find(|(id, _)| *id == pid)
+                    .map(|(_, name)| name)
+            });
+        name.is_some_and(|n| self.keep.iter().any(|k| k.eq_ignore_ascii_case(&n)))
     }
 }
 fn session(pid: u32) -> io::Result<u32> {
@@ -41,13 +59,12 @@ fn session(pid: u32) -> io::Result<u32> {
     unsafe { ProcessIdToSessionId(pid, &mut id) }.map_err(io::Error::other)?;
     Ok(id)
 }
-fn permitted(pid: u32, scope: Scope) -> bool {
+fn permitted(pid: u32, _scope: Scope) -> bool {
     pid != std::process::id()
-        && (scope == Scope::AllUsers
-            || session(pid)
-                .ok()
-                .zip(session(std::process::id()).ok())
-                .is_some_and(|(a, b)| a == b))
+        && (session(pid)
+            .ok()
+            .zip(session(std::process::id()).ok())
+            .is_some_and(|(a, b)| a == b))
 }
 fn processes() -> io::Result<Vec<(u32, String)>> {
     unsafe {
@@ -172,6 +189,9 @@ impl Restart {
     }
 }
 impl Processes for WindowsProcesses {
+    fn select_instance(&mut self, directory: &Path) {
+        self.directory = directory.into();
+    }
     fn preserve_running(&mut self, names: &[String]) {
         self.keep = names.to_vec();
     }
@@ -201,9 +221,11 @@ impl Processes for WindowsProcesses {
                 continue;
             };
             let handle = Handle(handle);
-            if image(&handle)?
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))
+            let path = image(&handle)?;
+            if self.instance_image(&path)
+                && path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))
             {
                 targets.push((pid, handle));
             }
@@ -314,7 +336,9 @@ impl Processes for WindowsProcesses {
             .list()?
             .into_iter()
             .filter(|p| {
-                permitted(p.Process.dwProcessId, scope) && !self.protected(p.Process.dwProcessId)
+                permitted(p.Process.dwProcessId, scope)
+                    && !self.protected(p.Process.dwProcessId)
+                    && self.owned_pid(p.Process.dwProcessId).unwrap_or(true)
             })
             .map(|p| {
                 String::from_utf16_lossy(
@@ -331,7 +355,9 @@ impl Processes for WindowsProcesses {
         Ok(processes()?
             .into_iter()
             .filter(|(pid, name)| {
-                permitted(*pid, scope) && names.iter().any(|n| n.eq_ignore_ascii_case(name))
+                permitted(*pid, scope)
+                    && names.iter().any(|n| n.eq_ignore_ascii_case(name))
+                    && self.owned_pid(*pid).unwrap_or(true)
             })
             .map(|(_, name)| name)
             .collect())
@@ -342,6 +368,7 @@ impl Processes for WindowsProcesses {
             if process.Process.dwProcessId == std::process::id()
                 || !permitted(process.Process.dwProcessId, scope)
                 || self.protected(process.Process.dwProcessId)
+                || !self.owned_pid(process.Process.dwProcessId).unwrap_or(false)
             {
                 win(unsafe {
                     RmAddFilter(
@@ -362,6 +389,9 @@ impl Processes for WindowsProcesses {
             if !permitted(pid, scope) || !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
                 continue;
             }
+            if !self.owned_pid(pid)? {
+                continue;
+            }
             let handle = Handle(
                 unsafe {
                     OpenProcess(
@@ -373,9 +403,11 @@ impl Processes for WindowsProcesses {
                 .map_err(io::Error::other)?,
             );
             // Recheck image after opening the handle: enumeration may race PID reuse.
-            if image(&handle)?
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))
+            let path = image(&handle)?;
+            if self.instance_image(&path)
+                && path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))
                 && permitted(pid, scope)
             {
                 unsafe { TerminateProcess(handle.0, 1) }.map_err(io::Error::other)?;

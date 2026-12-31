@@ -235,7 +235,12 @@ fn seekable_locator_patching_and_wire_enum_values() {
 
 #[test]
 fn json_record_known_nsis_and_path_validation() {
-    let record = InstallRecord::from_manifest(&manifest(), Default::default()).unwrap();
+    let record = InstallRecord::from_manifest(
+        &manifest(),
+        Default::default(),
+        std::path::Path::new("/test"),
+    )
+    .unwrap();
     assert_eq!(record.installed_paths, ["test.exe", "resources/日本語.txt"]);
     assert_eq!(
         InstallRecord::from_json(&record.to_json().unwrap()).unwrap(),
@@ -323,9 +328,12 @@ fn uninstall_record_rejects_unknown_versions_and_unsafe_integration_identity() {
         data_dir: "{ProgramData}/test".into(),
     });
     m.installer.app_data.dirs = vec!["{AppData}/test".into()];
-    let record =
-        InstallRecord::from_manifest(&m, nyanpasu_installer_format::record::Scope::AllUsers)
-            .unwrap();
+    let record = InstallRecord::from_manifest(
+        &m,
+        nyanpasu_installer_format::record::Scope::AllUsers,
+        std::path::Path::new("/test"),
+    )
+    .unwrap();
     let decoded = InstallRecord::from_json(&record.to_json().unwrap()).unwrap();
     assert_eq!(decoded.installer, m.installer);
     assert_eq!(

@@ -54,12 +54,12 @@ fn fresh(case: &Fixture) {
     let package = case.pack("2.0.0", true);
     case.install(&package.setup);
     let record = record(case);
-    let mut expected = InstallRecord::from_manifest(&package.manifest, Scope::CurrentUser).unwrap();
-    expected.instance = format!("{}:CurrentUser:{}", case.identifier, case.install.display());
-    if let Some(stub) = package.manifest.uninstaller {
-        expected.installed_paths.push("uninstall.exe".into());
-        expected.hashes.insert("uninstall.exe".into(), stub.sha256);
-    }
+    let expected = InstallRecord::from_manifest(
+        &package.manifest,
+        Scope::CurrentUser,
+        &dunce::canonicalize(&case.install).unwrap(),
+    )
+    .unwrap();
     assert_eq!(record, expected);
     assert!(record.installer.service.is_none());
     for entry in &package.manifest.entries {
@@ -126,6 +126,11 @@ fn nsis_update(case: &Fixture, raw: &str, forwarded: &[&str]) {
         case.install.join("WebView2/old-runtime.txt"),
         b"fixed runtime",
     );
+    fs::copy(
+        case.path("WebView2/msedgewebview2.exe"),
+        case.install.join("WebView2/msedgewebview2.exe"),
+    )
+    .unwrap();
     let old_main = format!("{}-old.exe", case.protocol);
     write(case.install.join(&old_main), b"stale known old main");
     write(

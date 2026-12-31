@@ -45,6 +45,9 @@ impl Registry for Fake {
     }
 }
 impl State for Fake {
+    fn data_root(&mut self, _: &str) -> io::Result<PathBuf> {
+        Ok("C:/Users/Example/data".into())
+    }
     fn install_vc_runtime(&mut self, _: &Path) -> io::Result<i32> {
         unreachable!()
     }
@@ -172,6 +175,12 @@ fn protocols_are_owned_by_exact_executable_not_identifier_and_rechecked() {
 #[test]
 fn batch_detects_service_without_executable_and_autostart_pairs() {
     let task = Task::RemoveService {
+        owner: ServiceOwner {
+            directory: "test".into(),
+            sid: "S-1".into(),
+            arp: "test".into(),
+            scope: Default::default(),
+        },
         name: "test-service".into(),
         executable: "missing.exe".into(),
         data_dir: "data".into(),
@@ -303,4 +312,62 @@ fn protocol_paths_resolve_aliases_and_fall_back_only_on_resolution_failure() {
             assert!(fake.keys.is_empty());
         }
     }
+}
+
+#[test]
+fn service_requires_an_exclusive_sid_and_matching_scm_app_dir() {
+    let owner = ServiceOwner {
+        directory: r"C:\Program Files\Example".into(),
+        sid: "S-1-2".into(),
+        arp: "test".into(),
+        scope: Default::default(),
+    };
+    let exe = Path::new(r"C:\ProgramData\svc.exe");
+    for cmd in [
+        r#"C:\ProgramData\svc.exe server --nyanpasu-app-dir "C:\Program Files\Example" --service"#,
+        r#""\\?\C:\ProgramData\svc.exe" server --nyanpasu-app-dir C:\Program Files\Example --service"#,
+    ] {
+        assert_eq!(
+            service_owner(cmd, exe, &owner, "S-1-2"),
+            Ownership::Exclusive
+        );
+        assert_eq!(
+            service_owner(cmd, exe, &owner, "S-1-2\nS-1-3"),
+            Ownership::Shared
+        );
+        assert_eq!(service_owner(cmd, exe, &owner, ""), Ownership::Unknown);
+        assert_eq!(
+            service_owner(&cmd.replace("Example", "Other"), exe, &owner, "S-1-2"),
+            Ownership::Foreign
+        );
+    }
+}
+
+#[test]
+fn overlapping_app_dir_preserves_pointer_and_default_tree() {
+    let mut fake = Fake::default();
+    let key = (Hive::CurrentUser, "Software/Test".into());
+    fake.keys.insert(
+        key.clone(),
+        [(
+            "appDIR".into(),
+            Value::String("C:/Users/Example/Data/relocated".into()),
+        )]
+        .into(),
+    );
+    let result = execute(
+        &Task::RemoveUserData {
+            dirs: vec!["{AppData}/Test".into()],
+            pointer: Some(DirPointer {
+                key: key.1.clone(),
+                value: "AppDir".into(),
+            }),
+            preferences: "Software/Test".into(),
+        },
+        &mut fake,
+    )
+    .unwrap();
+    assert!(result.starts_with("preserved:"));
+    assert!(fake.dirs.is_empty());
+    assert!(fake.keys[&key].contains_key("appDIR"));
 }

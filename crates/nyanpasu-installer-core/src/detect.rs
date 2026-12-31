@@ -13,7 +13,16 @@ use crate::{
 
 /// Explicit registry views. Normal installer keys use the native 64-bit view.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    EnumIter,
+    serde::Serialize,
+    serde::Deserialize,
 )]
 pub enum Hive {
     CurrentUser,
@@ -46,9 +55,77 @@ pub enum Value {
 /// A complete value snapshot of a key. Installer-owned keys have no subkeys.
 pub type Key = BTreeMap<String, Value>;
 
+pub fn field<'a>(key: &'a Key, name: &str) -> Option<&'a Value> {
+    key.iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v)
+}
+pub struct Change<'a> {
+    pub hive: Hive,
+    pub path: &'a str,
+    pub name: &'a str,
+    pub expected: Option<&'a Value>,
+    pub new: Option<&'a Value>,
+    pub intent: Option<(&'a str, &'a Value)>,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mutation {
+    Unchanged,
+    Written,
+    Conflict,
+}
+impl Change<'_> {
+    pub fn compare(&self, key: &Key) -> Option<Mutation> {
+        let now = field(key, self.name);
+        if now == self.new {
+            Some(Mutation::Unchanged)
+        } else if now != self.expected {
+            Some(Mutation::Conflict)
+        } else {
+            None
+        }
+    }
+}
 /// Reads/writes one key atomically; `None` deletes that key. Adapters must not
 /// delete siblings. Protocol trees are removed through `remove_tree` explicitly.
+pub trait ProductGuard {}
+impl ProductGuard for () {}
 pub trait Registry: Send {
+    fn product_guard(&self, _id: &str) -> io::Result<Box<dyn ProductGuard>> {
+        Ok(Box::new(()))
+    }
+    fn subkeys(&mut self, _hive: Hive, _path: &str) -> io::Result<Vec<String>> {
+        Ok(vec![])
+    }
+    fn account(&self) -> io::Result<String> {
+        Ok(String::new())
+    }
+    fn interactive_key(&mut self, path: &str) -> io::Result<Option<Key>> {
+        self.read_key(Hive::CurrentUser, path)
+    }
+    fn interactive_account(&self) -> io::Result<String> {
+        self.account()
+    }
+    /// In-memory adapters serialize through &mut self. Windows commits both keys in one KTM transaction.
+    fn compare_write(&mut self, change: Change<'_>) -> io::Result<Mutation> {
+        let key = self.read_key(change.hive, change.path)?.unwrap_or_default();
+        if let Some(outcome) = change.compare(&key) {
+            return Ok(outcome);
+        }
+        let name = key
+            .keys()
+            .find(|n| n.eq_ignore_ascii_case(change.name))
+            .map_or(change.name, String::as_str);
+        if let Some((path, value)) = change.intent {
+            self.set_value(change.hive, path, "Undo", value)?;
+        }
+        if let Some(value) = change.new {
+            self.set_value(change.hive, change.path, name, value)?;
+        } else {
+            self.remove_value(change.hive, change.path, name)?;
+        }
+        Ok(Mutation::Written)
+    }
     fn notify_environment(&mut self) {}
     fn set_value(&mut self, hive: Hive, path: &str, name: &str, value: &Value) -> io::Result<()> {
         let mut key = self.read_key(hive, path)?.unwrap_or_default();
@@ -101,11 +178,50 @@ pub fn product_key(product: &Product) -> String {
     format!(r"Software\{}\{}", product.manufacturer, product.name)
 }
 
-pub(crate) fn string(key: &Key, name: &str) -> Option<String> {
-    match key.get(name) {
+pub fn string(key: &Key, name: &str) -> Option<String> {
+    match field(key, name) {
         Some(Value::String(v)) if !v.is_empty() => Some(v.clone()),
         _ => None,
     }
+}
+
+/// WiX writes GUID keys instead of the NSIS product key.
+pub fn reject_msi(registry: &mut dyn Registry, product: &Product) -> io::Result<()> {
+    const ROOT: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    use strum::IntoEnumIterator;
+    for hive in Hive::iter().filter(|h| *h != Hive::ClassesRoot) {
+        for id in registry.subkeys(hive, ROOT)? {
+            if id.len() != 38
+                || !id.starts_with('{')
+                || !id.ends_with('}')
+                || !id[1..37].bytes().enumerate().all(|(i, c)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        c == b'-'
+                    } else {
+                        c.is_ascii_hexdigit()
+                    }
+                })
+            {
+                continue;
+            }
+            let Some(key) = registry.read_key(hive, &format!(r"{ROOT}\{id}"))? else {
+                continue;
+            };
+            if string(&key, "DisplayName").is_some_and(|v| v.eq_ignore_ascii_case(&product.name))
+                && string(&key, "Publisher")
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&product.manufacturer))
+                && (matches!(field(&key, "WindowsInstaller"), Some(Value::Dword(1)))
+                    || string(&key, "UninstallString")
+                        .is_some_and(|cmd| cmd.to_lowercase().contains("msiexec")))
+            {
+                return Err(io::Error::other(format!(
+                    "Uninstall the existing MSI installation of {} ({id}) before running setup.",
+                    product.name
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Independent result per scope; a malformed hive never hides the other install.
@@ -186,21 +302,6 @@ pub fn detect_scope(
     {
         main_binary = "clash-nyanpasu.exe".into();
     }
-    if let Err(source) = crate::transaction::recover_stale(fs, &directory, events) {
-        if matches!(&source, crate::transaction::Error::File { source, .. } if source.kind() == io::ErrorKind::PermissionDenied)
-        {
-            events.emit(crate::events::Event::Warning {
-                phase: crate::engine::Phase::Init,
-                plugin: "DeferredRecovery",
-                technical: source.to_string(),
-            });
-        } else {
-            return Err(Error::Recover {
-                path: directory.clone(),
-                source,
-            });
-        }
-    }
     let record_path = directory.join(RECORD_NAME);
     let bytes = fs
         .read_file(&record_path)
@@ -209,17 +310,27 @@ pub fn detect_scope(
             source,
         })?;
     let kind = if let Some(bytes) = bytes {
-        let record = nyanpasu_installer_format::InstallRecord::from_json(&bytes)
-            .map_err(io::Error::other)
-            .and_then(|record| {
-                crate::model::UninstallSpec::try_from(record).map_err(io::Error::other)
+        let decoded = nyanpasu_installer_format::InstallRecord::from_json(&bytes);
+        if matches!(
+            &decoded,
+            Err(nyanpasu_installer_format::record::Error::ReadVersion { .. }
+                | nyanpasu_installer_format::record::Error::Inventory)
+        ) {
+            return Err(Error::ReadRecord {
+                path: record_path,
+                source: io::Error::other(decoded.unwrap_err()),
             });
+        }
+        let record = decoded.map_err(io::Error::other).and_then(|record| {
+            crate::model::UninstallSpec::try_from(record).map_err(io::Error::other)
+        });
         match record {
             Ok(spec) => {
                 if spec.product.name != product.name
                     || spec.product.identifier != product.identifier
                     || spec.product.manufacturer != product.manufacturer
                     || spec.scope != scope
+                    || !spec.record.matches_directory(&directory)
                 {
                     return Err(Error::ReadRecord {
                         path: record_path,

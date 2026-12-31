@@ -66,6 +66,11 @@ fn main() { std::hint::black_box(&MARKER); }
         "Dummy fixed-runtime fixture; never executed.",
     )
     .unwrap();
+    fs::copy(
+        root.join(format!("{binary}.exe")),
+        root.join("WebView2/msedgewebview2.exe"),
+    )
+    .unwrap();
     fs::write(root.join("test.ico"), icon()).unwrap();
     fs::write(root.join("license.txt"), "Throwaway test product license").unwrap();
     fs::write(

@@ -76,7 +76,7 @@ export component OptionsPage inherits Rectangle {
             for opt in ViewState.options: CheckBox {
                 text: opt.label;
                 checked: opt.active;
-                enabled: ViewState.can-option;
+                enabled: ViewState.can-option && !opt.locked;
                 toggled => { ViewCallbacks.option-changed(opt.id,self.checked); }
             }
         }

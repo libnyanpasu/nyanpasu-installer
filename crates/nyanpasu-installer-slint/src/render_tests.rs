@@ -58,6 +58,7 @@ fn sample() -> Snapshot {
         location_locked: false,
         directory_unwritable: false,
         has_license: true,
+        show_storage_hint: true,
         license_name: "GNU GPL v3.0".into(),
         existing_version: None,
         relation: None,

@@ -74,10 +74,18 @@ impl WebView for WindowsWebView {
             os::windows::process::CommandExt,
             time::{Duration, Instant},
         };
+        events.emit(crate::Event::Dependency {
+            kind: crate::events::DependencyKind::WebView2,
+            state: crate::events::DependencyState::Verifying,
+        });
         let _verified = super::vc_runtime::verify_microsoft(path)?;
         if events.cancelled() {
             return Err(io::Error::other("WebView2 cancelled"));
         }
+        events.emit(crate::Event::Dependency {
+            kind: crate::events::DependencyKind::WebView2,
+            state: crate::events::DependencyState::Installing,
+        });
         let mut child = std::process::Command::new(path)
             .args(["/silent", "/install"])
             .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)

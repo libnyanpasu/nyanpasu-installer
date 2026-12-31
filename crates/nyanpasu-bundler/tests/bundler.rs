@@ -135,10 +135,10 @@ fn vc_pack_embeds_auxiliary_and_excludes_it_from_requirement_scan() {
             .manifest
             .entries
             .iter()
-            .all(|e| !e.path.starts_with("__aux/"))
+            .all(|e| !e.path.starts_with(".nyanpasu-aux/vc_"))
     );
     let runtime = dir.path().join("runtime");
-    write(runtime.join("file.txt"), b"fixed");
+    write(runtime.join("msedgewebview2.exe"), pe());
     args.webview2 = WebView2Source::Fixed(Some(runtime));
     write(
         args.app_dir.join("vc_redist.x64.exe"),
@@ -420,6 +420,7 @@ fn end_to_end_all_variants_and_signing_order() {
     );
 
     args.webview2 = WebView2Source::Fixed(None);
+    write(dir.path().join("WebView2/msedgewebview2.exe"), pe());
     args.webview2_bootstrapper = None;
     write(
         dir.path().join("WebView2/sub/runtime.dll"),
@@ -704,9 +705,14 @@ fn arm64_fixed_explicit_and_input_validation() {
     ));
     let mut arm_stub = pe();
     arm_stub[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
-    write(&args.stub, arm_stub);
+    write(&args.stub, &arm_stub);
     let runtime = dir.path().join("explicit-runtime");
     write(runtime.join("runtime.dll"), b"arm runtime");
+    args.webview2 = WebView2Source::Fixed(Some(runtime.clone()));
+    assert!(pack::pack(&args).is_err());
+    write(runtime.join("msedgewebview2.exe"), pe());
+    assert!(pack::pack(&args).is_err());
+    write(runtime.join("msedgewebview2.exe"), arm_stub);
     args.webview2 = WebView2Source::Fixed(Some(runtime));
     let output = pack::pack(&args).unwrap();
     assert_eq!(

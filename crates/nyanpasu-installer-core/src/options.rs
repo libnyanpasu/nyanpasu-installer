@@ -14,6 +14,10 @@ pub const AUTO: &str = "autostart";
 pub struct OptionState {
     pub checked: bool,
     pub preserve: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub order: usize,
 }
 pub type Options = BTreeMap<String, OptionState>;
 #[derive(Clone, Copy)]
@@ -40,9 +44,18 @@ pub fn specs() -> impl Iterator<Item = &'static HookOptionSpec> {
         .flat_map(|h| h.options())
 }
 pub fn defaults(args: &Args, existing: bool, p: Option<&PluginOptions>) -> Options {
-    specs()
+    defaults_with(args, existing, p, specs())
+}
+pub fn defaults_with(
+    args: &Args,
+    existing: bool,
+    p: Option<&PluginOptions>,
+    specs: impl Iterator<Item = &'static HookOptionSpec>,
+) -> Options {
+    specs
         .filter(|spec| p.is_none_or(|p| spec.enabled(p)))
-        .map(|spec| {
+        .enumerate()
+        .map(|(order, spec)| {
             let explicit = args.options.get(spec.id).copied();
             let suppressed = spec.shortcut && (args.no_shortcuts || args.update);
             let checked = !suppressed
@@ -55,7 +68,9 @@ pub fn defaults(args: &Args, existing: bool, p: Option<&PluginOptions>) -> Optio
                 spec.id.to_owned(),
                 OptionState {
                     checked,
-                    preserve: existing && explicit.is_none(),
+                    preserve: suppressed || (existing && explicit.is_none()),
+                    disabled: suppressed,
+                    order,
                 },
             )
         })

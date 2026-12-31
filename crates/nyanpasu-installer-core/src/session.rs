@@ -10,7 +10,7 @@ use crate::{
     integration::Shell,
     model::{Choices, Maintenance, Scope},
     plugins::{Commands, Folders, Processes, WebView},
-    transaction::{self, Fs, Payload},
+    transaction::{Fs, Payload},
     wizard::{Access, Action, FailureKind, Screen, StartAction, Wizard},
 };
 use snafu::Snafu;
@@ -155,6 +155,7 @@ pub struct Snapshot {
     pub location_locked: bool,
     pub directory_unwritable: bool,
     pub has_license: bool,
+    pub show_storage_hint: bool,
     pub license_name: String,
     pub existing_version: Option<semver::Version>,
     pub relation: Option<VersionRelation>,
@@ -344,10 +345,11 @@ impl Session {
             snapshot: snapshot.clone(),
             cancel: cancel.clone(),
         }));
-        let recover_on_init = environment
+        let access = environment
             .access(&wizard.choices().directory)
-            .map_err(|source| Error::Observe { source })?
-            .directory_writable;
+            .map_err(|source| Error::Observe { source })?;
+        let recover_on_init = access.directory_writable
+            && (wizard.choices().scope != crate::Scope::AllUsers || access.elevated);
         let worker_cancel = cancel.clone();
         let worker = thread::Builder::new()
             .name("installer-worker".into())
@@ -396,6 +398,7 @@ fn initial(w: &Wizard, log_path: PathBuf) -> Snapshot {
         location_locked: w.existing().is_some(),
         directory_unwritable: false,
         has_license: w.manifest().has_license,
+        show_storage_hint: w.manifest().plugins.dir_pointer.is_some(),
         license_name: w
             .manifest()
             .plugins
@@ -882,7 +885,8 @@ impl State {
                                 self.view.ready = true;
                                 if self.wizard.failure().is_some() {
                                     self.view.exit_code = Some(1);
-                                    self.view.should_close = true;
+                                    self.view.should_close =
+                                        self.wizard.args().ui != UiMode::Interactive;
                                 }
                             }
                             Job::Execute => {
@@ -974,17 +978,13 @@ fn worker_loop(
                         events.emit(event);
                     }
                     if recover_on_init {
-                        crate::integration::recover_pending(
+                        crate::integration::recover_selected(
                             &plan.manifest.product,
                             plan.choices.scope,
+                            &plan.choices.directory,
                             &mut *ports.registry,
                             &mut *ports.shell,
                             &mut *ports.fs,
-                            &mut events,
-                        )?;
-                        transaction::recover_stale(
-                            &mut *ports.fs,
-                            &plan.choices.directory,
                             &mut events,
                         )?;
                     }
@@ -1099,11 +1099,10 @@ fn dependencies(plan: &Plan) -> Vec<Dependency> {
                     plan.manifest.plugins.vc_runtime?.0.minimum.to_string(),
                 )),
                 DependencyKind::WebView2
-                    if !plan.update
-                        && !matches!(
-                            plan.manifest.plugins.webview,
-                            crate::model::WebViewMode::Fixed | crate::model::WebViewMode::None
-                        ) =>
+                    if !matches!(
+                        plan.manifest.plugins.webview,
+                        crate::model::WebViewMode::Fixed | crate::model::WebViewMode::None
+                    ) =>
                 {
                     Some(None)
                 }

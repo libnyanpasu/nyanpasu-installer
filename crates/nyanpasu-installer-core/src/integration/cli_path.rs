@@ -29,7 +29,7 @@ fn decode(v: Option<&Value>) -> io::Result<String> {
     }
 }
 fn encode(text: &str) -> io::Result<Value> {
-    if text.encode_utf16().count() > 32767 {
+    if text.encode_utf16().count() >= 32767 {
         return Err(io::Error::other("PATH exceeds 32767 UTF-16 code units"));
     }
     Ok(Value::Raw {
@@ -78,8 +78,8 @@ impl PathValue {
         }
         let mut parts = self.text.split(';').collect::<Vec<_>>();
         if add {
-            if self.text.is_empty() {
-                parts.clear()
+            while parts.last().is_some_and(|s| s.trim().is_empty()) {
+                parts.pop();
             }
             parts.push(dir);
         } else if all {
@@ -87,10 +87,16 @@ impl PathValue {
         } else if let Some(index) = parts.iter().rposition(|p| normalize(p) == normalize(dir)) {
             parts.remove(index);
         }
-        if parts.is_empty() {
+        if parts.iter().all(|s| s.trim().is_empty()) {
             Ok(None)
         } else {
-            encode(&parts.join(";")).map(Some)
+            let text = parts.join(";");
+            let encoded = encode(&text)?;
+            Ok(Some(if matches!(self.raw, Some(Value::String(_))) {
+                Value::String(text)
+            } else {
+                encoded
+            }))
         }
     }
 }
@@ -100,13 +106,16 @@ pub(crate) fn remove_user_path(r: &mut dyn Registry, dir: &str) -> io::Result<()
     if value.contains(dir) {
         compare_write(
             r,
-            hive,
-            key(hive),
-            &value.name,
-            &value.raw,
-            &value.change(dir, false, true)?,
+            Change {
+                hive,
+                path: key(hive),
+                name: &value.name,
+                expected: value.raw.as_ref(),
+                new: value.change(dir, false, true)?.as_ref(),
+                intent: None,
+            },
             false,
-        )?
+        )?;
     }
     Ok(())
 }
@@ -129,15 +138,14 @@ impl Hook for CliPathHook {
         &self,
         old: &ExistingInstall,
         _: &Manifest,
-        r: &mut dyn Registry,
-        _: &mut dyn Shell,
+        probe: &mut crate::engine::Probe<'_>,
         options: &mut options::Options,
     ) -> io::Result<()> {
         if let Some(v) = options.get_mut(options::PATH)
             && v.preserve
         {
-            v.checked =
-                PathValue::read(r, old.scope.into())?.contains(&old.directory.to_string_lossy());
+            v.checked = PathValue::read(probe.registry, old.scope.into())?
+                .contains(&old.directory.to_string_lossy());
         }
         Ok(())
     }
@@ -160,14 +168,20 @@ impl Hook for CliPathHook {
             .registry
             .read_key(hive, &uninstall)
             .map_err(reg(hive, &uninstall))?
-            .and_then(|k| match k.get("CliInPath") {
+            .and_then(|k| match field(&k, "CliInPath") {
                 Some(Value::Dword(v)) => Some(*v != 0),
                 Some(Value::String(s)) => Some(s == "1"),
                 _ => None,
             });
         let state = plan.choices.options.get(options::PATH);
         let removing = plan.mode == crate::engine::Mode::Uninstall;
-        let owned = journal.receipts.path_owned && present;
+        let owned = present
+            && (journal.receipts.path_owned
+                || (legacy == Some(true)
+                    && matches!(
+                        plan.existing.as_ref().map(|e| &e.kind),
+                        Some(InstallKind::Nsis)
+                    )));
         journal.receipts.path_owned = owned;
         journal.receipts.path_observed = present;
         if !removing && state.is_none_or(|v| v.preserve) {
@@ -181,8 +195,8 @@ impl Hook for CliPathHook {
             return Ok(());
         }
         let new = value.change(&dir, add, removing).map_err(reg(hive, path))?;
-        journal.value(cx.registry, hive, path, &value.name, value.raw, new)?;
-        journal.receipts.path_owned = add;
+        let changed = journal.value(cx.registry, hive, path, &value.name, value.raw, new)?;
+        journal.receipts.path_owned = add && changed == Mutation::Written;
         journal.receipts.path_observed = add;
         Ok(())
     }
@@ -203,7 +217,22 @@ mod tests {
             decode(v.change("c:/apps/bin", false, true).unwrap().as_ref()).unwrap(),
             r"%USERPROFILE%\工具;D:\Other"
         );
-        assert!(encode(&"x".repeat(32767)).is_ok());
+        assert!(encode(&"x".repeat(32767)).is_err());
         assert!(encode(&"🚀".repeat(16384)).is_err());
+    }
+
+    #[test]
+    fn preserve_sz_trim_separators_and_remove_empty_path() {
+        let v = PathValue {
+            name: "PATH".into(),
+            raw: Some(Value::String("a;;".into())),
+            text: "a;;".into(),
+        };
+        assert_eq!(
+            v.change("b", true, false).unwrap(),
+            Some(Value::String("a;b".into()))
+        );
+        assert_eq!(v.change("a", false, true).unwrap(), None);
+        assert!(encode(&"x".repeat(32766)).is_ok());
     }
 }

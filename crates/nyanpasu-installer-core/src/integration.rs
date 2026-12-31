@@ -17,7 +17,7 @@ pub(crate) use cli_path::remove_user_path;
 use strum::{EnumIter, IntoEnumIterator};
 
 use crate::{
-    detect::{Hive, Key, Registry, Value, product_key, uninstall_key},
+    detect::{Change, Hive, Key, Mutation, Registry, Value, field, product_key, uninstall_key},
     engine::Plan,
     model::Scope,
 };
@@ -96,6 +96,11 @@ enum UndoAction {
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
+    identifier: String,
+    scope: Scope,
+    account: String,
+    instance: PathBuf,
+    transaction_id: String,
     work: PathBuf,
     undo: Vec<UndoAction>,
 }
@@ -130,6 +135,11 @@ impl HookJournal {
             hive: plan.choices.scope.into(),
             path: log_key(&plan.manifest.product),
             pending: Pending {
+                identifier: plan.manifest.product.identifier.clone(),
+                scope: plan.choices.scope,
+                account: String::new(),
+                instance: plan.choices.directory.clone(),
+                transaction_id: work.file_name().unwrap().to_string_lossy().into_owned(),
                 work: work.into(),
                 undo: vec![],
             },
@@ -137,6 +147,7 @@ impl HookJournal {
         }
     }
     fn push(&mut self, r: &mut dyn Registry, action: UndoAction) -> Result<(), Error> {
+        self.pending.account = r.account().map_err(reg(self.hive, &self.path))?;
         self.pending.undo.push(action);
         let bytes = serde_json::to_vec(&self.pending)
             .map_err(io::Error::other)
@@ -156,7 +167,7 @@ impl HookJournal {
         r.write_key(self.hive, &self.path, None)
             .map_err(reg(self.hive, &self.path))
     }
-    fn registry(
+    pub(crate) fn registry(
         &mut self,
         r: &mut dyn Registry,
         hive: Hive,
@@ -183,21 +194,40 @@ impl HookJournal {
         name: &str,
         old: Option<Value>,
         new: Option<Value>,
-    ) -> Result<(), Error> {
+    ) -> Result<Mutation, Error> {
         if old == new {
-            return Ok(());
+            return Ok(Mutation::Unchanged);
         }
-        self.push(
+        self.pending.account = r.account().map_err(reg(self.hive, &self.path))?;
+        self.pending.undo.push(UndoAction::Value {
+            hive,
+            path: path.into(),
+            name: name.into(),
+            old: old.clone(),
+            new: new.clone(),
+        });
+        let intent = Value::Raw {
+            kind: 3,
+            bytes: serde_json::to_vec(&self.pending)
+                .map_err(io::Error::other)
+                .map_err(reg(hive, path))?,
+        };
+        let result = compare_write(
             r,
-            UndoAction::Value {
+            Change {
                 hive,
-                path: path.into(),
-                name: name.into(),
-                old: old.clone(),
-                new: new.clone(),
+                path,
+                name,
+                expected: old.as_ref(),
+                new: new.as_ref(),
+                intent: Some((&self.path, &intent)),
             },
-        )?;
-        compare_write(r, hive, path, name, &old, &new, false).map_err(reg(hive, path))
+            false,
+        );
+        if !matches!(result, Ok(Mutation::Written)) {
+            self.pending.undo.pop();
+        }
+        result.map_err(reg(hive, path))
     }
     fn shortcut(
         &mut self,
@@ -227,6 +257,24 @@ impl HookJournal {
                 source,
             })
     }
+    /// Extension preferences always participate in the current transaction.
+    pub fn preference(
+        &mut self,
+        cx: &mut Context<'_>,
+        plan: &Plan,
+        name: &str,
+        value: Option<Value>,
+    ) -> Result<(), Error> {
+        let path = product_key(&plan.manifest.product);
+        let hive = plan.choices.scope.into();
+        let old = cx
+            .registry
+            .read_key(hive, &path)
+            .map_err(reg(hive, &path))?
+            .and_then(|k| field(&k, name).cloned());
+        self.value(cx.registry, hive, &path, name, old, value)
+            .map(drop)
+    }
     /// Write NSIS-compatible add/remove-program information and preferences.
     pub fn register(&mut self, registry: &mut dyn Registry, plan: &Plan) -> Result<(), Error> {
         let product = &plan.manifest.product;
@@ -243,6 +291,7 @@ impl HookJournal {
             .map_err(reg(hive, &path))?
             .unwrap_or_default();
         if let Some(on) = self.receipts.cli_in_path {
+            key.retain(|n, _| !n.eq_ignore_ascii_case("CliInPath"));
             key.insert("CliInPath".into(), Value::String(u8::from(on).to_string()));
         }
         for (name, value) in [
@@ -255,6 +304,7 @@ impl HookJournal {
             ("QuietUninstallString", format!("{uninstall} /S")),
             ("MainBinaryName", product.main_binary.clone()),
         ] {
+            key.retain(|n, _| !n.eq_ignore_ascii_case(name));
             key.insert(name.into(), Value::String(value));
         }
         // NSIS interpolates $MultiUser.InstallMode as the VALUE NAME.
@@ -272,27 +322,27 @@ impl HookJournal {
         );
         self.registry(registry, hive, uninstall_key(product), Some(key))?;
         let path = product_key(product);
-        let mut prefs = registry
+        let prefs = registry
             .read_key(hive, &path)
-            .map_err(|source| Error::Registry {
+            .map_err(reg(hive, &path))?
+            .unwrap_or_default();
+        for (name, value) in [
+            ("", dir.into_owned()),
+            (
+                "Installer Language",
+                language_id(&plan.choices.language).to_string(),
+            ),
+        ] {
+            self.value(
+                registry,
                 hive,
-                path: path.clone(),
-                source,
-            })?
-            .unwrap_or_default();
-        prefs.insert("".into(), Value::String(dir.into()));
-        self.registry(registry, hive, path.clone(), Some(prefs))?;
-        let mut language = registry
-            .read_key(Hive::CurrentUser, &path)
-            .map_err(|source| Error::Registry {
-                hive: Hive::CurrentUser,
-                path: path.clone(),
-                source,
-            })?
-            .unwrap_or_default();
-        let id = language_id(&plan.choices.language);
-        language.insert("Installer Language".into(), Value::String(id.to_string()));
-        self.registry(registry, Hive::CurrentUser, path, Some(language))
+                &path,
+                name,
+                field(&prefs, name).cloned(),
+                Some(Value::String(value)),
+            )?;
+        }
+        Ok(())
     }
 
     /// Retarget existing owned shortcuts even during updates; create only when allowed.
@@ -408,7 +458,20 @@ impl HookJournal {
                     name,
                     old,
                     new,
-                } => compare_write(r, *hive, path, name, new, old, true).map_err(reg(*hive, path)),
+                } => compare_write(
+                    r,
+                    Change {
+                        hive: *hive,
+                        path,
+                        name,
+                        expected: new.as_ref(),
+                        new: old.as_ref(),
+                        intent: None,
+                    },
+                    true,
+                )
+                .map(|_| ())
+                .map_err(reg(*hive, path)),
                 UndoAction::Shortcut {
                     scope,
                     location,
@@ -434,36 +497,63 @@ impl HookJournal {
         failures
     }
 }
-fn compare_write(
-    r: &mut dyn Registry,
-    hive: Hive,
-    path: &str,
-    name: &str,
-    expected: &Option<Value>,
-    new: &Option<Value>,
-    rollback: bool,
-) -> io::Result<()> {
-    let current = r.read_key(hive, path)?.and_then(|k| k.get(name).cloned());
-    if current == *new {
-        return Ok(());
-    }
-    if current != *expected {
-        // A third party changed the value since the intent was recorded.
-        // Never replace a concurrent edit with an old full PATH snapshot.
-        if rollback {
-            return Ok(());
-        }
+fn compare_write(r: &mut dyn Registry, c: Change<'_>, rollback: bool) -> io::Result<Mutation> {
+    let env = c.name.eq_ignore_ascii_case("Path");
+    let result = r.compare_write(c)?;
+    if result == Mutation::Conflict && !rollback {
         return Err(io::Error::other("registry value changed concurrently"));
     }
-    if let Some(v) = new {
-        r.set_value(hive, path, name, v)?
-    } else {
-        r.remove_value(hive, path, name)?
-    }
-    if name.eq_ignore_ascii_case("Path") {
+    if result == Mutation::Written && env {
         r.notify_environment()
     }
-    Ok(())
+    Ok(result)
+}
+pub fn pending_directory(
+    product: &Product,
+    scope: Scope,
+    r: &mut dyn Registry,
+) -> io::Result<Option<PathBuf>> {
+    let key = r
+        .read_key(scope.into(), &log_key(product))?
+        .unwrap_or_default();
+    match field(&key, "Undo") {
+        Some(Value::Raw { kind: 3, bytes }) => Ok(Some(
+            serde_json::from_slice::<Pending>(bytes)
+                .map_err(io::Error::other)?
+                .instance,
+        )),
+        None => Ok(None),
+        _ => Err(io::Error::other("invalid pending transaction")),
+    }
+}
+pub fn recover_selected(
+    product: &Product,
+    scope: Scope,
+    directory: &std::path::Path,
+    r: &mut dyn Registry,
+    shell: &mut dyn Shell,
+    fs: &mut dyn Fs,
+    events: &mut dyn crate::events::Events,
+) -> io::Result<()> {
+    let _guard = r.product_guard(&product.identifier)?;
+    if let Some(pending) = pending_directory(product, scope, r)?
+        && !fs.same_directory(&pending, directory)?
+    {
+        return Err(io::Error::other(
+            "pending transaction belongs to another instance",
+        ));
+    }
+    for other in Scope::iter().filter(|s| *s != scope) {
+        if let Ok(Some(pending)) = pending_directory(product, other, r)
+            && fs.same_directory(&pending, directory)?
+        {
+            return Err(io::Error::other(
+                "directory belongs to a pending transaction in another scope",
+            ));
+        }
+    }
+    recover_pending(product, scope, r, shell, fs, events)?;
+    crate::transaction::recover_stale(fs, directory, events).map_err(io::Error::other)
 }
 pub fn recover_pending(
     product: &Product,
@@ -475,8 +565,10 @@ pub fn recover_pending(
 ) -> io::Result<()> {
     let hive = scope.into();
     let path = log_key(product);
-    let Some(Value::Raw { kind: 3, bytes }) =
-        r.read_key(hive, &path)?.and_then(|mut k| k.remove("Undo"))
+    let _guard = r.product_guard(&product.identifier)?;
+    let Some(Value::Raw { kind: 3, bytes }) = r
+        .read_key(hive, &path)?
+        .and_then(|k| field(&k, "Undo").cloned())
     else {
         return Ok(());
     };
@@ -492,15 +584,31 @@ pub fn recover_pending(
         .and_then(|n| n.to_str())
         .filter(|n| n.starts_with(TXN_PREFIX))
         .ok_or_else(|| io::Error::other("invalid transaction"))?;
+    if pending.identifier != product.identifier
+        || pending.scope != scope
+        || pending.account != r.account()?
+        || pending.instance != root
+        || work != pending.transaction_id
+    {
+        return Err(io::Error::other("journal owner or instance mismatch"));
+    }
     fs.validate_path(&root, work)?;
     fs.lock_install(&root)?;
+    if !crate::transaction::matches_transaction(fs, &pending.work, work)?
+        || r.read_key(hive, &path)?
+            .as_ref()
+            .and_then(|k| field(k, "Undo"))
+            != Some(&Value::Raw { kind: 3, bytes })
+    {
+        return Err(io::Error::other(
+            "integration and file transaction IDs differ",
+        ));
+    }
     if !fs.exists(&pending.work.join("committed"))? {
         if !fs.exists(&pending.work.join("journal.json"))?
             || pending.undo.iter().any(|a| match a {
                 UndoAction::Registry { hive: h, path, .. } => {
-                    !((*h == hive && *path == uninstall_key(product))
-                        || ((*h == hive || *h == Hive::CurrentUser)
-                            && *path == product_key(product)))
+                    !(*h == hive && *path == uninstall_key(product))
                 }
                 UndoAction::Value {
                     hive: h,
@@ -510,6 +618,8 @@ pub fn recover_pending(
                 } => {
                     *h != hive
                         || !(path == RUN
+                            || path == crate::system_state::APPROVED
+                            || path == &product_key(product)
                             || (path == cli_path::key(hive) && name.eq_ignore_ascii_case("Path")))
                 }
                 UndoAction::Shortcut { scope: s, name, .. } => *s != scope || *name != product.name,
@@ -590,15 +700,15 @@ impl Hook for ShortcutHook {
         &self,
         old: &ExistingInstall,
         m: &Manifest,
-        _: &mut dyn Registry,
-        shell: &mut dyn Shell,
+        probe: &mut crate::engine::Probe<'_>,
         options: &mut options::Options,
     ) -> io::Result<()> {
         for loc in ShortcutLocation::iter() {
             if let Some(v) = options.get_mut(shortcut_id(loc))
                 && v.preserve
             {
-                v.checked = shell
+                v.checked = probe
+                    .shell
                     .read_shortcut(old.scope, loc, &m.product.name)?
                     .is_some_and(|s| same_target(&s.target, &old.directory.join(&old.main_binary)));
             }
@@ -634,15 +744,15 @@ impl Hook for AutostartHook {
         &self,
         old: &ExistingInstall,
         m: &Manifest,
-        r: &mut dyn Registry,
-        _: &mut dyn Shell,
+        probe: &mut crate::engine::Probe<'_>,
         options: &mut options::Options,
     ) -> io::Result<()> {
         if let Some(v) = options.get_mut(options::AUTO)
             && v.preserve
             && let Some(name) = &m.plugins.run_value
         {
-            v.checked = r
+            v.checked = probe
+                .registry
                 .read_key(old.scope.into(), RUN)?
                 .and_then(|k| crate::detect::string(&k, name))
                 .is_some_and(|s| run_owned(&s, &old.directory.join(&old.main_binary)));
@@ -661,48 +771,100 @@ impl Hook for AutostartHook {
         let Some(state) = plan.choices.options.get(options::AUTO) else {
             return Ok(());
         };
-        if state.preserve {
-            return Ok(());
-        }
         let hive = plan.choices.scope.into();
         let old = cx
             .registry
             .read_key(hive, RUN)
             .map_err(reg(hive, RUN))?
-            .and_then(|mut k| k.remove(name));
+            .and_then(|k| field(&k, name).cloned());
         let target = plan
             .choices
             .directory
             .join(&plan.manifest.product.main_binary);
-        if let Some(value) = &old
-            && !matches!(value,Value::String(s) if run_owned(s,&target))
-        {
-            return Ok(());
+        let previous = plan.installed_image();
+        let args = match &old {
+            Some(Value::String(text)) => match command_parts(text) {
+                Some((exe, args)) if same_target(exe, &previous) || same_target(exe, &target) => {
+                    if (state.preserve || state.checked) && same_target(exe, &target) {
+                        return Ok(());
+                    }
+                    args
+                }
+                _ => return Ok(()),
+            },
+            None if !state.preserve && state.checked => "",
+            _ => return Ok(()),
+        };
+        let enable = state.preserve || state.checked;
+        let new = enable.then(|| Value::String(format!("\"{}\"{args}", target.display())));
+        if journal.value(cx.registry, hive, RUN, name, old, new)? == Mutation::Written {
+            journal.receipts.autostart_owned = enable;
+            if !enable {
+                let path = crate::system_state::APPROVED;
+                let value = cx
+                    .registry
+                    .read_key(hive, path)
+                    .map_err(reg(hive, path))?
+                    .and_then(|k| field(&k, name).cloned());
+                journal.value(cx.registry, hive, path, name, value, None)?;
+            }
         }
-        if state.checked && old.is_some() {
-            return Ok(());
-        }
-        let new = state
-            .checked
-            .then(|| Value::String(format!("\"{}\"", target.display())));
-        journal.value(cx.registry, hive, RUN, name, old, new)?;
-        journal.receipts.autostart_owned = state.checked;
         Ok(())
     }
 }
-pub(crate) fn run_owned(s: &str, target: &std::path::Path) -> bool {
-    let cmd = s.trim();
-    let exe = cmd
-        .strip_prefix('"')
-        .and_then(|s| s.split_once('"'))
-        .map(|(exe, _)| exe)
-        .unwrap_or(cmd);
-    same_target(std::path::Path::new(exe), target)
+/// Preserve the exact argument suffix, including whitespace. SCM can store
+/// unquoted paths containing spaces. Accept only a complete .exe boundary.
+pub(crate) fn command_parts(command: &str) -> Option<(&std::path::Path, &str)> {
+    let text = command.trim_start();
+    let (exe, args) = if let Some(quoted) = text.strip_prefix('"') {
+        quoted.split_once('"')?
+    } else {
+        let end = text
+            .as_bytes()
+            .windows(4)
+            .enumerate()
+            .find(|(i, b)| {
+                b.eq_ignore_ascii_case(b".exe")
+                    && text
+                        .as_bytes()
+                        .get(i + 4)
+                        .is_none_or(u8::is_ascii_whitespace)
+            })?
+            .0
+            + 4;
+        text.split_at(end)
+    };
+    (!exe.contains('"') && (args.is_empty() || args.starts_with(char::is_whitespace)))
+        .then_some((std::path::Path::new(exe), args))
 }
-fn same_target(a: &std::path::Path, b: &std::path::Path) -> bool {
-    a.to_string_lossy()
-        .replace('\\', "/")
-        .eq_ignore_ascii_case(&b.to_string_lossy().replace('\\', "/"))
+pub(crate) fn run_owned(s: &str, target: &std::path::Path) -> bool {
+    command_parts(s).is_some_and(|(exe, _)| same_target(exe, target))
+}
+pub(crate) fn normalized(path: &std::path::Path) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .trim_start_matches(r"\\?\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+pub(crate) fn same_target(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if normalized(a) == normalized(b) {
+        return true;
+    }
+    // A launcher may have inherited an 8.3 TEMP prefix. The parent survives
+    // file removal, so even post-commit Run entries can be verified exactly.
+    #[cfg(windows)]
+    if a.is_absolute()
+        && b.is_absolute()
+        && (a.to_string_lossy().contains('~') || b.to_string_lossy().contains('~'))
+        && let (Some(left), Some(right)) = (a.parent(), b.parent())
+        && let (Some(file), Some(target)) = (a.file_name(), b.file_name())
+        && file.eq_ignore_ascii_case(target)
+        && let (Ok(left), Ok(right)) = (dunce::canonicalize(left), dunce::canonicalize(right))
+    {
+        return normalized(&left) == normalized(&right);
+    }
+    false
 }
 
 #[derive(
