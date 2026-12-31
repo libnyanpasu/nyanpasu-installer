@@ -53,7 +53,7 @@ fn sample() -> Snapshot {
             Action::ShowLicense,
             Action::SetLanguage,
         ],
-        scopes: vec![Scope::CurrentUser, Scope::AllUsers],
+        scopes: Scope::iter().collect(),
         maintenance_choices: vec![Maintenance::Overwrite, Maintenance::UninstallFirst],
         location_locked: false,
         directory_unwritable: false,

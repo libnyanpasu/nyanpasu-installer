@@ -9,7 +9,7 @@ use snafu::Snafu;
 use crate::model::{Choices, Scope};
 
 /// Presentation mode. Silent takes precedence if both NSIS switches are supplied.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, strum::EnumIter)]
 pub enum UiMode {
     #[default]
     Interactive,

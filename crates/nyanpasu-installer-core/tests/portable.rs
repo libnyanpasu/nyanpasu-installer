@@ -1058,7 +1058,7 @@ fn requested_uninstall_first_uses_legacy_or_internal_update_uninstall() {
 
 #[test]
 fn process_prompt_policy_and_scope_are_enforced() {
-    for ui in [UiMode::Interactive, UiMode::Passive, UiMode::Silent] {
+    for ui in UiMode::iter() {
         for scope in Scope::iter() {
             let (mut world, mut plan) = World::setup();
             plan.args.ui = ui;
@@ -1238,11 +1238,7 @@ fn graceful_timeout_and_task_failures_warn_without_aborting_cleanup() {
 
 #[test]
 fn webview_sources_detection_skip_and_failure() {
-    for mode in [
-        WebViewMode::Embed,
-        WebViewMode::Download,
-        WebViewMode::Fixed,
-    ] {
+    for mode in WebViewMode::iter() {
         for update in [false, true] {
             for installed in [false, true] {
                 let (mut world, mut plan) = World::setup();
@@ -1252,7 +1248,7 @@ fn webview_sources_detection_skip_and_failure() {
                 plugins::webview::WebView2
                     .on(Phase::BeforeInstall, &plan, &mut world.context())
                     .unwrap();
-                let detect = !update && mode != WebViewMode::Fixed;
+                let detect = !update && !matches!(mode, WebViewMode::Fixed | WebViewMode::None);
                 assert_eq!(
                     world.webview.detects,
                     usize::from(detect) + usize::from(detect && !installed)
@@ -1599,7 +1595,7 @@ fn cancellation_after_files_rolls_back_and_after_commit_is_ignored() {
 
 #[test]
 fn launch_is_deferred_for_interactive_and_raw_arguments_survive() {
-    for ui in [UiMode::Interactive, UiMode::Passive, UiMode::Silent] {
+    for ui in UiMode::iter() {
         let (mut world, mut plan) = World::setup();
         plan.args.ui = ui;
         plan.args.app_args = r#""a b" "/x""#.into();
@@ -2969,7 +2965,7 @@ fn vc_runtime_checks_installs_and_updates_and_uses_elevated_batch() {
 #[test]
 fn vc_runtime_failure_policy_is_interactive_only_and_never_runs_unverified_code() {
     use nyanpasu_installer_core::vc_runtime::VcRuntime;
-    for ui in [UiMode::Interactive, UiMode::Passive, UiMode::Silent] {
+    for ui in UiMode::iter() {
         for failure in [
             "download",
             "signature",

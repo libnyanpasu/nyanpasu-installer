@@ -10,6 +10,7 @@ use nyanpasu_installer_format::{InstallRecord, record::Scope};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, os::windows::fs::OpenOptionsExt, path::Path};
+use strum::IntoEnumIterator;
 
 #[test]
 #[ignore = "runs installers; modifies only the unique test product's HKCU keys/shortcuts"]
@@ -113,7 +114,7 @@ fn fresh(case: &Fixture) {
     assert_eq!(preferences[""], Value::String(dir.display().to_string()));
     assert!(preferences.contains_key("Installer Language"));
     // /S ordinary install follows the default desktop policy, like /P ordinary install.
-    for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
+    for location in ShortcutLocation::iter() {
         let link = case.link(location).unwrap();
         assert_eq!(link.target, dir.join(&case.binary));
         assert_eq!(link.app_user_model_id, case.identifier);
@@ -192,7 +193,7 @@ fn nsis_update(case: &Fixture, raw: &str, forwarded: &[&str]) {
             .unwrap()
             .is_some()
     );
-    for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
+    for location in ShortcutLocation::iter() {
         assert!(case.link(location).is_none());
     }
     let log = case.install.join("fake-app.json");
@@ -236,7 +237,7 @@ fn recorded_update(case: &Fixture) {
     assert_eq!(record(case).product_version, "2.0.0");
     assert!(case.has_run_value());
     assert!(case.has_approved_value());
-    for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
+    for location in ShortcutLocation::iter() {
         assert_eq!(
             case.link(location).unwrap().app_user_model_id,
             case.identifier
@@ -291,7 +292,7 @@ fn uninstall(case: &Fixture, delete_data: bool) {
             .unwrap()
             .is_none()
     );
-    for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
+    for location in ShortcutLocation::iter() {
         assert!(case.link(location).is_none());
     }
     for path in &case.data {
@@ -475,7 +476,7 @@ fn cleanup_on_unwind(stub: &Path, fake: &Path) {
         );
     }
     use nyanpasu_installer_core::{integration::Shell, windows::WindowsShell};
-    for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
+    for location in ShortcutLocation::iter() {
         assert!(
             WindowsShell::default()
                 .read_shortcut(Scope::CurrentUser, location, &name)

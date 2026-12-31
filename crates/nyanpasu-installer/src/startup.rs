@@ -19,6 +19,7 @@ use nyanpasu_installer_core::{
 use nyanpasu_installer_format::{EntryKind, InstallRecord};
 use snafu::{ResultExt, Snafu};
 use std::{fs, io, path::PathBuf, time::Duration};
+use strum::IntoEnumIterator;
 
 use crate::{command_line, image::Image, self_copy};
 
@@ -151,7 +152,7 @@ pub(crate) fn run() -> Result<i32, Error> {
         }
         payload = Box::new(stream);
         let requested = args.elevated.as_ref().map(|c| c.scope).or(args.scope);
-        for scope in [Scope::CurrentUser, Scope::AllUsers] {
+        for scope in Scope::iter() {
             if requested.is_none_or(|s| s == scope) {
                 nyanpasu_installer_core::integration::recover_pending(
                     &manifest.product,

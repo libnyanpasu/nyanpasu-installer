@@ -47,7 +47,7 @@ pub struct FileSpec {
 }
 
 /// Runtime dependency source; embedded bootstrapper remains an auxiliary payload entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, strum::EnumIter)]
 pub enum WebViewMode {
     Embed,
     Download,

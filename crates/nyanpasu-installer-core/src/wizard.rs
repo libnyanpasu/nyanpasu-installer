@@ -26,7 +26,7 @@ pub enum Screen {
 }
 
 /// How the stub entered the wizard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumIter)]
 pub enum Workflow {
     Setup,
     Uninstall,
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn data_deletion_switch_only_applies_to_uninstall() {
-        for workflow in [Workflow::Setup, Workflow::Uninstall] {
+        for workflow in Workflow::iter() {
             let sample = sample();
             let wizard = Wizard::new(
                 Args::parse("/S /DELETEAPPDATA").unwrap(),

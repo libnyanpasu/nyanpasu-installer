@@ -16,6 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use strum::IntoEnumIterator;
 use tempfile::TempDir;
 
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -141,7 +142,7 @@ impl Fixture {
         }
         fixture.assert_safe();
         assert!(fixture.key().is_none(), "random identity already installed");
-        for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
+        for location in ShortcutLocation::iter() {
             assert!(
                 fixture.link(location).is_none(),
                 "random shortcut already exists"
@@ -484,7 +485,7 @@ impl Drop for Fixture {
         }
         let _ = WindowsRegistry.remove_value(Hive::CurrentUser, RUN_KEY, &self.name);
         let _ = WindowsRegistry.remove_value(Hive::CurrentUser, APPROVED_KEY, &self.name);
-        for location in [ShortcutLocation::StartMenu, ShortcutLocation::Desktop] {
+        for location in ShortcutLocation::iter() {
             let _ = WindowsShell::default().write_shortcut(
                 Scope::CurrentUser,
                 location,

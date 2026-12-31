@@ -2767,6 +2767,7 @@ dependencies = [
  "nyanpasu-installer-slint",
  "serde_json",
  "snafu 0.9.2",
+ "strum",
  "tempfile",
  "windows",
 ]
@@ -2797,6 +2798,7 @@ dependencies = [
  "nyanpasu-installer-format",
  "serde_json",
  "sha2",
+ "strum",
  "tempfile",
  "windows",
 ]
