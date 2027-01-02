@@ -532,6 +532,217 @@ fn save(
             .unwrap();
     }
 }
+
+// Shape against Slint's actual collection. A window snapshot alone cannot
+// reveal a missing glyph: software rendering silently skips glyph zero.
+fn assert_shaped(label: &str, requested: &str, expected: &str) {
+    let mut fonts = parley::FontContext {
+        collection: slint::fontique_012::shared_collection(),
+        source_cache: Default::default(),
+    };
+    let family = fonts.collection.family_by_name(expected).unwrap();
+    let mut context = parley::LayoutContext::<()>::new();
+    let mut builder = context.ranged_builder(&mut fonts, label, 1., false);
+    builder.push_default(parley::style::FontFamilyName::named(requested));
+    let mut layout = builder.build(label);
+    layout.break_all_lines(None);
+    let mut count = 0;
+    for run in layout.lines().flat_map(|line| line.runs()) {
+        let font = run.font();
+        assert!(
+            family.fonts().iter().any(|face| {
+                face.index() == font.index
+                    && face
+                        .load(Some(&mut fonts.source_cache))
+                        .is_some_and(|blob| blob.id() == font.data.id())
+            }),
+            "{label}: expected {expected}"
+        );
+        for glyph in run.clusters().flat_map(|c| c.glyphs()) {
+            assert_ne!(glyph.id, 0, "{label}: missing glyph");
+            count += 1;
+        }
+    }
+    assert_eq!(count, label.chars().count());
+}
+
+#[test]
+fn english_language_picker() {
+    use crate::ui::ViewState;
+    use slint::{
+        Model,
+        fontique_012::{
+            fontique::{FallbackKey, Script},
+            shared_collection,
+        },
+        platform::{Key, PointerEventButton},
+    };
+
+    let platform = HeadlessPlatform::default();
+    let clock = platform.clock();
+    slint::platform::set_platform(Box::new(platform)).unwrap();
+    let mut collection = shared_collection();
+    let han = FallbackKey::new(Script::from_bytes(*b"Hani"), None);
+    // Reproduce the English Windows single-sample fallback even on a Chinese host.
+    if let Some(japanese) = collection.family_id("Yu Gothic UI") {
+        collection.set_fallbacks(han, std::iter::once(japanese));
+    }
+    crate::font::configure(Language::English);
+    let w = InstallerWindow::new().unwrap();
+    let view = View::Installer(w.clone_strong());
+    w.global::<Palette>().set_color_scheme(ColorScheme::Light);
+    let state = w.global::<ViewState>();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    crate::wire(&view, &crate::Commands(tx));
+    render(&view, &sample());
+    let window = view.window();
+    assert_eq!(state.get_primary_text(), "Install");
+    window.set_size(PhysicalSize::new(640, 480));
+    let closed = window.take_snapshot().unwrap();
+    let position = slint::LogicalPosition::new(60., 450.);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    let preview = std::env::var_os("NYANPASU_INSTALLER_PREVIEW_DIR").map(PathBuf::from);
+    if let Some(dir) = &preview {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    save(
+        preview.as_deref(),
+        "en-light-languages",
+        window,
+        &clock,
+        (640, 480),
+    );
+    let opened = window.take_snapshot().unwrap();
+    // The popup covers the illustration above the footer.
+    let inside_menu = 300 * 640 + 120;
+    assert_ne!(
+        closed.as_slice()[inside_menu],
+        opened.as_slice()[inside_menu]
+    );
+    let rows = state.get_languages();
+    for (label, expected) in [
+        ("简体中文", "Microsoft YaHei UI"),
+        ("繁體中文", "Microsoft JhengHei UI"),
+        ("日本語", "Yu Gothic UI"),
+        ("한국어", "Malgun Gothic"),
+    ] {
+        let row = rows.iter().find(|r| r.label == label).unwrap();
+        if collection.family_id(expected).is_some() {
+            assert_eq!(row.family, expected);
+            assert_shaped(&row.label, &row.family, expected);
+        } else {
+            assert!(row.family.is_empty());
+        }
+    }
+    if collection.family_id("Microsoft YaHei UI").is_some() {
+        assert_shaped("简体中文", "Segoe UI", "Microsoft YaHei UI");
+    }
+    // Changing only the Traditional Chinese row's font must repaint the
+    // open menu, even though the selected language is still English.
+    let index = Language::TraditionalChinese as usize;
+    let mut traditional = rows.row_data(index).unwrap();
+    let simplified = rows.row_data(Language::SimplifiedChinese as usize).unwrap();
+    if !traditional.family.is_empty() && !simplified.family.is_empty() {
+        traditional.family = simplified.family;
+        rows.set_row_data(index, traditional);
+        let changed = window.take_snapshot().unwrap();
+        assert!(opened.as_bytes() != changed.as_bytes());
+    }
+    let key = |key: Key| {
+        window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    };
+    key(Key::DownArrow);
+    assert_eq!(state.get_language(), 1);
+    assert_eq!(state.get_ui_font(), rows.row_data(1).unwrap().family);
+    key(Key::Escape);
+    assert_eq!(
+        window.take_snapshot().unwrap().as_slice()[inside_menu],
+        closed.as_slice()[inside_menu]
+    );
+    key(Key::UpArrow);
+    assert_eq!(state.get_language(), 0);
+}
+
+#[test]
+fn switching_locales_reorders_only_the_han_fallbacks_in_both_windows() {
+    use crate::ui::ViewState;
+    use slint::fontique_012::{
+        fontique::{FallbackKey, Script},
+        shared_collection,
+    };
+
+    slint::platform::set_platform(Box::new(HeadlessPlatform::default())).unwrap();
+    let mut collection = shared_collection();
+    let key = |script| FallbackKey::new(Script::from_bytes(script), None);
+    let han = key(*b"Hani");
+    let original = collection.fallback_families(han).collect::<Vec<_>>();
+    let mut s = sample();
+    let w = InstallerWindow::new().unwrap();
+    let view = View::Installer(w.clone_strong());
+    let state = w.global::<ViewState>();
+    let window = w.window();
+    window.set_size(PhysicalSize::new(640, 480));
+    let compact = UpdateWindow::new().unwrap();
+    let update = View::Update(compact.clone_strong());
+    compact.window().set_size(PhysicalSize::new(440, 150));
+    for (locale, name) in [
+        ("en", ""),
+        ("zh_CN", "Microsoft YaHei UI"),
+        ("ZH-cn", "Microsoft YaHei UI"),
+        ("zh_TW", "Microsoft JhengHei UI"),
+        ("zh-tw", "Microsoft JhengHei UI"),
+        ("ja", "Yu Gothic UI"),
+        ("ko", "Malgun Gothic"),
+        ("en", ""),
+    ] {
+        s.choices.language = locale.into();
+        let expected = collection.family_id(name).map_or("", |_| name);
+        render(&view, &s);
+        assert_eq!(state.get_ui_font(), expected, "{locale}");
+        window.take_snapshot().unwrap();
+        render(&update, &s);
+        assert_eq!(compact.global::<ViewState>().get_ui_font(), expected);
+        compact.window().take_snapshot().unwrap();
+        let mut ids = Vec::new();
+        for family in [
+            name,
+            "Microsoft YaHei UI",
+            "Microsoft JhengHei UI",
+            "Yu Gothic UI",
+            "Malgun Gothic",
+        ] {
+            if let Some(id) = collection.family_id(family)
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        for &id in &original {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let mut current = shared_collection();
+        assert_eq!(
+            current.fallback_families(han).collect::<Vec<_>>(),
+            ids,
+            "{locale}"
+        );
+        for (script, family) in [
+            (*b"Hira", "Yu Gothic UI"),
+            (*b"Kana", "Yu Gothic UI"),
+            (*b"Hang", "Malgun Gothic"),
+        ] {
+            if let Some(id) = collection.family_id(family) {
+                assert_eq!(current.fallback_families(key(script)).next(), Some(id));
+            }
+        }
+    }
+}
+
 #[test]
 fn snapshots_render_in_every_locale_and_scheme() {
     let platform = HeadlessPlatform::default();
@@ -574,7 +785,6 @@ fn snapshots_render_in_every_locale_and_scheme() {
                         w.global::<crate::ui::ViewState>().set_logo_still(true);
                         View::Installer(w)
                     };
-                    slint::select_bundled_translation(language.locale()).unwrap();
                     render(&view, &s);
                     let size = if s.screen == Screen::PassiveProgress {
                         (440, 150)
@@ -636,7 +846,6 @@ fn snapshots_render_in_every_locale_and_scheme() {
                 state.set_backdrop(true);
                 (View::Installer(w), (640, 480))
             };
-            slint::select_bundled_translation(Language::English.locale()).unwrap();
             render(&view, &s);
             view.window()
                 .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });

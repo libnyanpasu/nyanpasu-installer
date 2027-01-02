@@ -3,6 +3,7 @@ import { Page, Existing, Step } from "types.slint";
 
 // Snapshot properties and local, editable UI state.
 export struct HookChoice { id:string, label:string, active:bool, locked:bool }
+export struct LanguageChoice { label: string, family: string }
 export global ViewState {
     in property <Page> page;
     in property <string> version;
@@ -34,7 +35,8 @@ export global ViewState {
     in property <string> failure-title;
     in property <string> log-path;
     in-out property <string> interaction-error;
-    in property <[string]> languages;
+    in property <string> ui-font;
+    in property <[LanguageChoice]> languages;
     in-out property <int> language;
     // Options
     in-out property <bool> per-machine;

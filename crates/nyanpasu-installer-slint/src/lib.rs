@@ -1,6 +1,7 @@
 //! Slint renderer over the installer session facade.
 #[cfg(windows)]
 mod dialog;
+mod font;
 mod language;
 #[cfg(windows)]
 mod logo;
@@ -129,6 +130,7 @@ pub fn run(
     )
     .context(BackendSnafu)?;
     let initial = client.snapshot();
+    font::configure(Language::from_id(&initial.choices.language));
     let view = if mode == nyanpasu_installer_core::cli::UiMode::Passive {
         View::Update(ui::UpdateWindow::new().context(WindowSnafu)?)
     } else {
@@ -442,10 +444,14 @@ fn wire(view: &View, commands: &Commands) {
     choice!(on_launch_changed, set_launch_after);
     choice!(on_remove_changed, set_remove_data);
     let language_commands = commands.clone();
+    let weak = w.as_weak();
     w.global::<ui::ViewCallbacks>()
         .on_language_selected(move |index| {
-            if let Some(language) = u8::try_from(index).ok().and_then(Language::from_repr) {
-                let _ = slint::select_bundled_translation(language.locale());
+            if let Some(language) = u8::try_from(index).ok().and_then(Language::from_repr)
+                && let Some(w) = weak.upgrade()
+            {
+                w.global::<ui::ViewState>()
+                    .set_ui_font(font::select_language(language).into());
                 language_commands.send(move |c| c.set_language(language.locale().into()));
             }
         });

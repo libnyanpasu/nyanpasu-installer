@@ -4,9 +4,10 @@ use nyanpasu_installer_core::{
     Maintenance, Phase, PrimaryAction, Prompt, Scope, Screen, Snapshot, StepKind, StepState,
     VersionRelation,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use strum::{EnumProperty, IntoEnumIterator};
 
-use crate::{language::Language, ui};
+use crate::{font, language::Language, ui};
 
 pub(crate) enum View {
     Installer(ui::InstallerWindow),
@@ -30,12 +31,13 @@ impl View {
 /// The only mapping from the domain snapshot to either window's properties.
 pub(crate) fn render(view: &View, s: &Snapshot) {
     let language = Language::from_id(&s.choices.language);
-    let _ = slint::select_bundled_translation(language.locale());
+    let family = font::select_language(language);
     let text = view.texts();
     let detail = detail_text(&text, &s.detail, language);
     match view {
         View::Update(window) => {
             let w = window.global::<ui::ViewState>();
+            w.set_ui_font(family.into());
             w.set_uninstalling(s.choices.maintenance == Maintenance::Uninstall);
             w.set_product(s.product.name.as_str().into());
             w.set_from_version(
@@ -64,9 +66,16 @@ pub(crate) fn render(view: &View, s: &Snapshot) {
             });
             w.set_product(s.product.name.as_str().into());
             w.set_version(s.product.version.to_string().into());
-            w.set_languages(ModelRc::new(VecModel::from(
-                Language::names::<SharedString>(),
-            )));
+            w.set_ui_font(family.into());
+            if w.get_languages().row_count() == 0 {
+                let rows = Language::iter()
+                    .map(|language| ui::LanguageChoice {
+                        label: language.get_str("name").unwrap().into(),
+                        family: font::family(language).into(),
+                    })
+                    .collect::<Vec<_>>();
+                w.set_languages(ModelRc::new(VecModel::from(rows)));
+            }
             w.set_language(language as i32);
             w.set_primary_text(primary_text(&text, s.primary_action));
             w.set_can_primary(action(Action::Next) || action(Action::QuickInstall));

@@ -56,6 +56,7 @@ windows-numerics.workspace = true
 resvg.workspace = true
 
 [dev-dependencies]
+parley = { version = "=0.12.0", default-features = false, features = ["std"] }
 png.workspace = true
 nyanpasu-slint = { workspace = true, features = ['testing'] }
 

@@ -1,4 +1,5 @@
-import { Button, ComboBox, Palette } from "std-widgets.slint";
+import { Button, Palette } from "std-widgets.slint";
+import { LanguagePicker } from "../widgets/language-picker.slint";
 import { Footer } from "../widgets/footer.slint";
 import { Brand } from "../theme.slint";
 import { ViewState, ViewCallbacks } from "../state.slint";
@@ -68,13 +69,7 @@ export component WelcomePage inherits Rectangle {
 }
 
 export component WelcomeFooter inherits Footer {
-    ComboBox {
-        model: ViewState.languages;
-        enabled: ViewState.can-language;
-        current-index <=> ViewState.language;
-        width: 140px;
-        selected => { ViewCallbacks.language-selected(self.current-index); }
-    }
+    LanguagePicker { }
     Rectangle { }
     Button {
         text: @tr("Customize");
