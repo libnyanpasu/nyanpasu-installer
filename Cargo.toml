@@ -35,7 +35,7 @@ windows-collections = '0.3'
 windows-numerics = '0.3'
 # The version Slint draws SVG images with.
 resvg = { version = '=0.49.0', default-features = false }
-slint = { version = '=1.19.0', default-features = false, features = ['std', 'compat-1-2', 'renderer-software', 'raw-window-handle-06'] }
+slint = { version = '=1.19.0', default-features = false, features = ['std', 'compat-1-2', 'renderer-software', 'raw-window-handle-06', 'unstable-fontique-012'] }
 i-slint-backend-winit = { version = '=1.19.0', default-features = false, features = ['renderer-software'] }
 slint-build = { version = '=1.19.0', default-features = false, features = ['compat-1-18'] }
 # Slint components and helpers shared with Clash Nyanpasu, on the same Slint.

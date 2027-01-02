@@ -878,6 +878,7 @@ pub(crate) fn same_target(a: &std::path::Path, b: &std::path::Path) -> bool {
     strum::IntoStaticStr,
 )]
 #[repr(u8)]
+#[strum(ascii_case_insensitive)]
 pub enum Language {
     #[strum(
         to_string = "en",
@@ -906,6 +907,7 @@ pub enum Language {
     Russian,
     #[strum(
         to_string = "zh_CN",
+        serialize = "zh-CN",
         serialize = "2052",
         serialize = "zh-Hans",
         props(name = "简体中文", lcid = "2052")
@@ -913,6 +915,7 @@ pub enum Language {
     SimplifiedChinese,
     #[strum(
         to_string = "zh_TW",
+        serialize = "zh-TW",
         serialize = "1028",
         serialize = "zh-Hant",
         props(name = "繁體中文", lcid = "1028")

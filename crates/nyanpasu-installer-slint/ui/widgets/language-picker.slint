@@ -1,0 +1,143 @@
+import { Palette } from "std-widgets.slint";
+import { Fluent } from "@nyanpasu-slint";
+import { ViewState, ViewCallbacks } from "../state.slint";
+
+// The standard ComboBox only accepts strings. Each endonym needs its own
+// regional font, even when several rows contain the same Han characters.
+export component LanguagePicker inherits Rectangle {
+    private property <bool> expanded;
+    private property <length> row-height: 32px;
+    width: 140px;
+    height: 32px;
+    forward-focus: field;
+    accessible-role: combobox;
+    accessible-enabled: ViewState.can-language;
+    accessible-expandable: true;
+    accessible-expanded: expanded;
+    accessible-value: ViewState.languages[ViewState.language].label;
+    accessible-action-expand => { root.open(); }
+
+    function open() {
+        if ViewState.can-language && !expanded {
+            field.focus();
+            popup.show();
+        }
+    }
+    function select(index: int) {
+        if ViewState.can-language && index >= 0 && index < ViewState.languages.length {
+            ViewState.language = index;
+            ViewCallbacks.language-selected(index);
+        }
+    }
+    function navigate(event: KeyEvent) -> EventResult {
+        if event.text == Key.UpArrow {
+            root.select(ViewState.language - 1);
+        } else if event.text == Key.DownArrow {
+            root.select(ViewState.language + 1);
+        } else if event.text == Key.Return || event.text == " " {
+            if expanded { popup.close(); } else { root.open(); }
+        } else if expanded && event.text == Key.Escape {
+            popup.close();
+        } else {
+            return reject;
+        }
+        return accept;
+    }
+
+    border-radius: 4px;
+    border-width: field.has-focus ? 2px : 1px;
+    border-color: field.has-focus ? Palette.foreground : Palette.border;
+    background: touch.has-hover ? Palette.background : Fluent.card;
+    opacity: ViewState.can-language ? 1 : 0.5;
+    Text {
+        x: 12px;
+        width: parent.width - 40px;
+        text: ViewState.languages[ViewState.language].label;
+        font-family: ViewState.languages[ViewState.language].family;
+        color: Palette.foreground;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    Path {
+        x: parent.width - 23px;
+        y: 13px;
+        width: 12px;
+        height: 6px;
+        viewbox-width: 12;
+        viewbox-height: 6;
+        commands: "M 0 0 L 6 6 L 12 0";
+        stroke: Palette.foreground;
+        stroke-width: 1px;
+    }
+    field := FocusScope {
+        enabled: ViewState.can-language;
+        key-pressed(event) => { return root.navigate(event); }
+        touch := TouchArea {
+            enabled: ViewState.can-language;
+            clicked => { root.open(); }
+            scroll-event(event) => {
+                if !field.has-focus || abs(event.delta-y) <= 2px { return reject; }
+                root.select(ViewState.language + (event.delta-y < 0px ? 1 : -1));
+                return accept;
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        // The field is in the footer. Keep all six rows inside the window.
+        y: -self.height - 4px;
+        width: root.width;
+        height: ViewState.languages.length * root.row-height + 8px;
+        close-policy: close-on-click-outside;
+        forward-focus: menu;
+        menu := FocusScope {
+            accessible-role: list;
+            focus-changed-event => { root.expanded = self.has-focus; }
+            key-pressed(event) => { return root.navigate(event); }
+            Rectangle {
+                background: Palette.background;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Palette.border;
+                VerticalLayout {
+                    padding: 4px;
+                    for row[i] in ViewState.languages: Rectangle {
+                        height: root.row-height;
+                        border-radius: 4px;
+                        background: hit.pressed ? Fluent.subtle-pressed : hit.has-hover || i == ViewState.language ? Fluent.subtle-hover : transparent;
+                        accessible-role: list-item;
+                        accessible-label: row.label;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: i == ViewState.language;
+                        accessible-action-default => { hit.clicked(); }
+                        if i == ViewState.language: Rectangle {
+                            width: 3px;
+                            height: 16px;
+                            x: 0px;
+                            border-radius: 2px;
+                            background: Palette.accent-background;
+                        }
+                        Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text: row.label;
+                            font-family: row.family;
+                            color: Palette.foreground;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        hit := TouchArea {
+                            clicked => {
+                                root.select(i);
+                                popup.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
